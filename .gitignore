@@ -79,9 +79,11 @@ reports/
 hf_cache/
 data/
 
-# Two readme files that left by Vastai
-AGENTS.md
+# Readme file left by Vastai
 CLAUDE.md
 
 # General all ignore
 .*
+!.gitignore
+!.agents/
+!.agents/**
