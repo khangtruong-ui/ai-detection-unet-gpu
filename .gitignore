@@ -86,4 +86,6 @@ CLAUDE.md
 .*
 !.gitignore
 !.agents/
+!.claude/
+!.claude/skills
 !.agents/**
