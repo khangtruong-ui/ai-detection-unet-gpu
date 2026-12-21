@@ -41,7 +41,7 @@ if [ "$n" = "0" ]; then
 elif [ "$n" = "1" ]; then
   num=$(printf '%s' "$mine" | python3 -c 'import sys,json;print(json.load(sys.stdin)[0]["number"])')
   say "open PR #$num found: checking it out"
-  gh pr checkout "$num" --quiet && git pull --ff-only --quiet 2>/dev/null
+  gh pr checkout "$num" >/dev/null && git pull --ff-only --quiet 2>/dev/null
 else
   say "several open PRs of yours; ask the user which to continue:"
   printf '%s\n' "$mine"
