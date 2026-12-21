@@ -496,6 +496,30 @@ class Trainer:
         """Return unwrapped underlying nn.Module without DataParallel or DistributedDataParallel wrapper."""
         return getattr(self.model, "module", self.model)
 
+    def init_weights_from_checkpoint(self, checkpoint_path: str, strict: Optional[bool] = None) -> None:
+        """Warm-start: load *model weights only* from a checkpoint.
+
+        Unlike :meth:`resume_from_checkpoint` this leaves the optimizer, scheduler, GradScaler, epoch
+        counter and best-score tracking untouched (fresh), so a new schedule/dataset runs a clean
+        ``epochs``-epoch pass starting at epoch 1 from pretrained or previously adapted weights.
+        """
+        self.logger.info(f"Warm-starting model weights from '{checkpoint_path}' (optimizer/scheduler/epoch stay fresh)...")
+        fresh_best = self.ckpt_manager.best_score
+        self.ckpt_manager.load_checkpoint(
+            checkpoint_path=checkpoint_path,
+            model=self.model,
+            optimizer=None,
+            scheduler=None,
+            scaler=None,
+            strict=strict,
+            map_location=self.device,
+        )
+        # load_checkpoint restores best_score/best_epoch of the *previous* run; a new run tracks its own.
+        self.ckpt_manager.best_score = fresh_best
+        if hasattr(self.ckpt_manager, "best_epoch"):
+            self.ckpt_manager.best_epoch = -1
+        self.start_epoch = 1
+
     def resume_from_checkpoint(
         self,
         checkpoint_path: str,
