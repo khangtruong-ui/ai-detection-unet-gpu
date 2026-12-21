@@ -46,11 +46,13 @@ def test_feature_residual_decoder_zero_init_parity_and_gradient_flow():
     g = dec.feature_residual.out_conv.weight.grad
     assert g is not None and float(g.abs().sum()) > 0.0
     with torch.no_grad():
+        dec.eval()
+        ref = dec(x, return_dict=True)["mask_logits"]  # same BN state as the shifted pass below
         dec.feature_residual.out_conv.weight.fill_(5.0)
         dec.feature_residual.out_conv.bias.fill_(5.0)
-        dec.eval()
         shifted = dec(x, return_dict=True)["mask_logits"]
-    assert float((shifted - out_b).abs().max()) <= 3.0 + 1e-3
+    delta = (shifted - ref).abs().max()
+    assert 0.5 < float(delta) <= 3.0 + 1e-3  # active, but bounded by feature_residual_max_scale * tanh
 
 
 def test_feature_residual_decoder_config_plumbing():
