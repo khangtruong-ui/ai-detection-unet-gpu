@@ -7,6 +7,13 @@ This document provides repository context, operating rules, workflows, and hardw
 > - `.agents/skills/gpu-ops-and-debugging/SKILL.md` — Kaggle/Colab GPU setup (`nvidia-smi` fix), monitoring & fixing erratic 0%/100% GPU utilization, multi-GPU DDP/DataParallel, and precision gotchas.
 > - `.agents/skills/testing-and-pr-workflow/SKILL.md` — Long-running test management (4–5 min/test, timeouts, hang triage), PR reuse policy, adding dependencies, and owner-owned vs. third-party upstream bug handling.
 > - `.agents/skills/model-and-dataflow-dev/SKILL.md` — Integrating models from papers and modifying dataset/data-flow pipelines.
+> - `.agents/skills/session-start-sync/SKILL.md` — **Run first every session**: pull outdated `main`, check out the open PR, keep skills shared between agents (`scripts/sync.sh`).
+> - `.agents/skills/controller-machine-guard/SKILL.md` — Watch the small controlling machine (disk/RAM) and remote quotas; `scripts/status.sh`.
+> - `.agents/skills/colab-gpu-ops/SKILL.md` — Drive Colab GPU runtimes with the `colab` CLI (login, run, usage, stop).
+> - `.agents/skills/kaggle-ops/SKILL.md` — Kaggle quota, kernels on GPU, datasets and models via the `kaggle` CLI.
+> - `.agents/skills/hf-hub-ops/SKILL.md` — Hugging Face `hf` CLI: login, repos, upload/download, credits, cache cleanup.
+>
+> **Compatibility**: `.claude/skills` is a symlink to `.agents/skills`, so Claude Code (which reads `.claude/skills/`) and Antigravity share one copy. Add new skills under `.agents/skills/` only. Any agent that updates a skill updates it for both.
 
 ---
 
