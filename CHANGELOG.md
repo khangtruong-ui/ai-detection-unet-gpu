@@ -5,9 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 2026-11-27
+## [Unreleased] - 2026-12-21
 
 ### Added
+- **FOCAL v5 diverse tamper-mix adaptation (`scripts/build_focal_mix.py`, `sid_unet/training/trainer.py`, `sid_unet/train.py`, `sid_unet/models/focal.py`, `configs/experiments/focal/focal_v5_mix_*.yaml`, `docs/focal_v5_diverse_mix_adaptation.md`)**
+  - Re-baselined FOCAL v4 on the repaired `Tampered-Images-Combined-Dataset-Fake` (14 sub-datasets, 1,660 samples): **`0.4397` IoU** (PR #40 reported `0.4474` on the old 15-sub-dataset benchmark).
+  - Added `training.init_from` (weights-only warm start; fresh optimizer/scheduler/epoch/best-score) via `Trainer.init_weights_from_checkpoint`.
+  - Added `scripts/build_focal_mix.py` (CASIA-v2.0 + DEAL300K + DEFACTO-84k mix, leak-free vs. the cross-test), `scripts/wise_ft.py`, `scripts/model_soup.py`.
+  - Added optional zero-init `feature_residual_decoder` for FOCAL hybrid mode (negative result at this scale; off by default).
+  - `KhangTruong/focal-v5-diverse-mix`: one-pass mix fine-tune of v4 -> **`0.4458` IoU / `0.5010` F1 / `0.8204` AUROC** (+0.0061 / +0.0076 / +0.0091), 10/14 sub-datasets improved. Eight further variants (LR sweep, HRNet stage4, ViT LoRA, relaxed refiner caps, feature decoder, soups) documented as negative/neutral.
+  - Added `tests/test_init_from_warm_start.py` and `tests/test_feature_residual_decoder.py`.
+
 - **FOCAL v4 Native-1024 Manifold Adaptation & Self-Border k-NN Memory Bank (`sid_unet/models/focal.py`, `sid_unet/models/unet.py`, `sid_unet/dataset/transforms.py`, `configs/experiments/focal/focal_v4_manifold_casia.yaml`, `docs/focal_v4_manifold_casia_adaptation.md`, `tests/test_focal_v4_innovations.py`)**:
   - Restored ViT-Large native **`1024×1024`** input resolution (`64×64` tokens, eliminating 2D positional embedding & `14×14` window distortion from `768×768`) paired with `vit_tap_cluster_size=64`.
   - Added per-image shift-gated dead-channel-guarded **`ShiftGatedAdaBN`** (`hrnet_adabn_lambda=0.16`, `hrnet_adabn_shift_floor=0.38`, `hrnet_adabn_shift_scale=0.25`, `running_var > 1e-5` guard) for HRNet `stage4`.

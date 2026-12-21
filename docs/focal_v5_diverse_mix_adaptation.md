@@ -6,7 +6,7 @@
 - **Tests**: [`tests/test_init_from_warm_start.py`](../tests/test_init_from_warm_start.py), [`tests/test_feature_residual_decoder.py`](../tests/test_feature_residual_decoder.py)
 - **Hardware**: one Colab **L4** (23 GB), single GPU, ~10 h budget. Training 1.28 it/s at batch 2 (≈2.6 img/s), GPU util 95-100 % during train/eval.
 
-> **TL;DR** — On the *repaired* benchmark (`Tampered-Images-Combined-Dataset-Fake`, 14 sub-datasets, 1,660 stratified samples) the PR #40 FOCAL v4 scores **0.4397 IoU**. A one-pass, 3,000-row fine-tune of v4's trainable head on a CASIA + DEAL300K + DEFACTO mix lifts it to **0.4458 IoU (+0.0061)**, F1 `0.4934 → 0.5010`, AUROC `0.8113 → 0.8204`, with **10 / 14 sub-datasets improving**. It is a *small, consistent* gain, **not** a step change: the 95 % CIs (±0.020) overlap. Eleven further variants (LR sweeps, HRNet/ViT adaptation, relaxed refiner caps, a feature decoder, soups) all land in `0.405-0.451` and none beat the plain mix fine-tune. The diagnostic below explains why: the remaining error is dominated by **outright misses on generative-edit sets**, which a refiner on top of unsupervised clustering cannot fix.
+> **TL;DR** — On the *repaired* benchmark (`Tampered-Images-Combined-Dataset-Fake`, 14 sub-datasets, 1,660 stratified samples) the PR #40 FOCAL v4 scores **0.4397 IoU**. A one-pass, 3,000-row fine-tune of v4's trainable head on a CASIA + DEAL300K + DEFACTO mix lifts it to **0.4458 IoU (+0.0061)**, F1 `0.4934 → 0.5010`, AUROC `0.8113 → 0.8204`, with **10 / 14 sub-datasets improving**. It is a *small, consistent* gain, **not** a step change: the 95 % CIs (±0.020) overlap. Eight further variants (LR sweeps, HRNet/ViT adaptation, relaxed refiner caps, a feature decoder, soups) all land in `0.405-0.451` and none beat the plain mix fine-tune. The diagnostic below explains why: the remaining error is dominated by **outright misses on generative-edit sets**, which a refiner on top of unsupervised clustering cannot fix.
 
 ---
 
@@ -94,6 +94,15 @@ Take-aways: (1) LR is irrelevant over 1.9e-5…3e-4 → the trainable head is sa
 | **all (n = 280)** | **0.4586** | 0.5114 | **3.9** | **33.6** | | |
 
 Polarity errors cost at most ≈ +0.05 IoU even with a perfect oracle; **34 % of images are plain misses**, concentrated in inpainting / diffusion-edit sets where the predicted region simply does not overlap the edit (e.g. `IMD2020`: GT covers 1.3 % of pixels, the prediction 13 %). A refiner that only sees detached *image-relative cluster descriptors* (bounded to ±0.55 logits and gated by cluster separability) cannot create evidence the clustering never found. A feature-level decoder (E9) did not learn that evidence either at this scale. Closing the gap probably needs supervised trace learning on the frozen features with far more data/steps, or a better unsupervised signal for small edits — see "Next steps".
+
+### 5.1 No global threshold transfers (v4, IoU vs. binarisation threshold)
+
+| threshold | 0.30 | 0.40 | 0.50 | 0.60 | 0.70 |
+|---|---:|---:|---:|---:|---:|
+| held-out mix validation (n = 613: CASIA / DEAL300K / DEFACTO) | 0.4376 | 0.4534 | 0.4660 | 0.4759 | **0.4820** |
+| cross-test probe (n = 280, 20 / sub-dataset) | **0.4666** | 0.4634 | 0.4586 | 0.4432 | 0.4173 |
+
+The two curves move in opposite directions (in-distribution wants a *higher* threshold, the cross-test a *lower* one), so a threshold tuned on validation data would hurt and one tuned on the test subset would be test-set tuning. All reported numbers use the protocol default `0.5`.
 
 ## 6. Engineering findings (reusable)
 
