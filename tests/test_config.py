@@ -86,7 +86,7 @@ def test_all_experiment_configs_validity():
             "KhangTruong/DEAL300K-30K",
         ]
         assert cfg.data.streaming in [True, False]
-        assert cfg.data.batch_size in [-1, 1, 2, 4, 8, 16, 32, 64, 128]
+        assert cfg.data.batch_size in [-1, 1, 2, 4, 8, 12, 16, 32, 64, 128]
         # Ensure sample budgets are -1 for running all dataset
         assert cfg.data.train_samples_per_epoch == -1
         assert cfg.data.val_samples == -1
@@ -109,6 +109,13 @@ def test_all_experiment_configs_validity():
             cfg.model.pretrained = False
             cfg.model.allow_random_init = True
             cfg.model.checkpoint_filename = None
+        elif cfg.model.name == "dino_lora":
+            # tiny RoPE ViT with random weights instead of downloading DINOv3 ViT-L
+            cfg.model.backbone_name = "vit_small_patch16_dinov3.lvd1689m"
+            cfg.model.pretrained = False
+            cfg.model.allow_random_init = True
+        elif cfg.model.name == "routed":
+            continue  # built from two trained checkpoints; see tests/test_routed.py
 
         # Verify model and loss build cleanly
         try:
