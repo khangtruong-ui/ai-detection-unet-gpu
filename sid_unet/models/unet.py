@@ -554,6 +554,21 @@ def build_model(config: Any) -> nn.Module:
     model_name = str(model_cfg.get("name", "unet")).lower()
     backbone = str(model_cfg.get("backbone", "")).lower()
 
+    if model_name in ("dino_lora", "dino-lora", "dinolora"):
+        from sid_unet.models.dino_lora import DEFAULT_BACKBONE, DinoLoRALocalizer
+        return DinoLoRALocalizer(
+            backbone_name=str(model_cfg.get("backbone_name", DEFAULT_BACKBONE)),
+            lora_r=int(model_cfg.get("lora_r", 16)),
+            lora_alpha=float(model_cfg.get("lora_alpha", 16.0)),
+            layer_indices=model_cfg.get("layer_indices", None),
+            decoder_dim=int(model_cfg.get("decoder_dim", 256)),
+            noise_branch=bool(model_cfg.get("noise_branch", False)),
+            input_size=model_cfg.get("input_size", None),
+            pretrained=bool(model_cfg.get("pretrained", True)),
+            allow_random_init=bool(model_cfg.get("allow_random_init", False)),
+            grad_checkpointing=ckpt_flag,
+        )
+
     if any(k in model_name for k in ["noise-rag", "noise_rag", "noiserag"]) or any(
         k in backbone for k in ["noise-rag", "noise_rag", "noiserag"]
     ):
