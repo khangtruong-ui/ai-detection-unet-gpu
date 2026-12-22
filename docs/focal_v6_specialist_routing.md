@@ -1,6 +1,10 @@
 # FOCAL v6: route each image between FOCAL v5 and a generative-edit specialist
 
-> **TL;DR** — HEADLINE_PLACEHOLDER
+> **TL;DR** — On the MVSS-v1 protocol (1,660 test images), returning either FOCAL v5's mask or that of a
+> DINOv3 + LoRA specialist, image by image, scores **0.688 IoU end to end** (F1 0.760, AUROC 0.946), against FOCAL v5's
+> **0.445** (F1 0.501, AUROC 0.820), with a rule that uses no benchmark labels. Without the contaminated `CASIA_V2` set:
+> 0.410 → 0.672. A linear router with the specialist reading the original image at 768 px reaches 0.711 offline.
+> The gain is on domains close to the training data; it says little about unseen generators.
 
 ## 0. Why
 
@@ -86,7 +90,14 @@ numbers are lower than section 4.1. Same scorer, specialist input upsampled (T4,
 The default is the confidence rule: it uses no benchmark labels and was the better rule on dev.
 `rule: "linear"` with `configs/experiments/routed/router_focal_dinov3.json` selects the router.
 
-SID_CROSS_EVAL_PLACEHOLDER
+**Official run** (`sid-cross-eval` on the routed config, default rule, T4, fp16, batch 2):
+
+| Checkpoint | IoU | 95 % CI | F1 | AUROC | Pixel acc. | Precision | Recall |
+|---|---:|---|---:|---:|---:|---:|---:|
+| `routed_focal_v5_dinov3l` | **0.6884** | 0.6733–0.7036 | 0.7602 | 0.9456 | 0.9342 | 0.7668 | 0.8160 |
+
+It matches the offline confidence-rule score (0.6892) to within 0.001, and every sub-dataset to within 0.01.
+The logs and reports are in `evaluation/end_to_end/` of the checkpoint repo.
 
 ### 4.3 Per sub-dataset
 
