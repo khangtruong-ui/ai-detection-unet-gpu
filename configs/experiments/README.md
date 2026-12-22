@@ -286,7 +286,7 @@ sid-cross-eval \
 ### FOCAL v5 diverse-mix adaptation (warm start from v4)
 
 ```bash
-python scripts/build_focal_mix.py --out /content/mix_C   # CASIA + DEAL300K + DEFACTO, leak-free vs. cross-test
+python scripts/build_focal_mix.py --out /content/mix_C   # CASIA + DEAL300K + DEFACTO (NOT leak-free: CASIA-v2.0 overlaps the CASIA_V2 test images)
 sid-train --no-auto-resume --config configs/experiments/focal/focal_v5_mix_e1.yaml --override \
   training.init_from=hf://KhangTruong/focal-v4-manifold-casia:checkpoints/checkpoint_best.pt \
   training.learning_rate=0.0001 data.train_samples_per_epoch=3000 training.epochs=1
@@ -294,3 +294,15 @@ sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
   --checkpoints KhangTruong/focal-v5-diverse-mix --samples-per-dataset 120
 ```
 See `docs/focal_v5_diverse_mix_adaptation.md`.
+
+### FOCAL v6: DINOv3 + LoRA generative-edit specialist, routed with FOCAL v5
+
+```bash
+pip install -e ".[dino]"
+python scripts/train_specialist.py --config configs/experiments/dino_lora/dinov3l_mix.yaml \
+  --benchmark-dir crosstest --data-root train_src --out outputs/s512
+sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
+  --checkpoints outputs/s512/checkpoint_best.pt --precision bf16 --samples-per-dataset 120
+```
+The DINOv3 weights and anything derived from them carry the DINOv3 licence. Routing the specialist with FOCAL,
+the 768 px stage and the full commands are in `docs/focal_v6_specialist_routing.md`.

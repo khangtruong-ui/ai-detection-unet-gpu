@@ -37,6 +37,11 @@ def main() -> None:
     ap.add_argument("--search-bits", type=int, default=8)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--only", nargs="*", default=None, help="scan only these sources")
+    ap.add_argument(
+        "--filter-bits", type=int, default=None,
+        help="judge every match against this filter instead of the config's; use the weakest filter of any training stage",
+    )
     args = ap.parse_args()
 
     cfg = load_config(PROTOCOL, overrides=[f"data.dataset_name={args.benchmark_dir}"])
@@ -62,8 +67,11 @@ def main() -> None:
     found: dict = {}  # eval row -> {"same_picture": set of sources, ...}
     scanned = 0
     for spec in data["sources"]:
+        if args.only and spec["name"] not in args.only:
+            continue
         src = fetch_source(dict(spec), args.data_root)
-        limit = int(spec.get("dedup_hamming", data.get("dedup_hamming", 2)))
+        limit = (args.filter_bits if args.filter_bits is not None
+                 else int(spec.get("dedup_hamming", data.get("dedup_hamming", 2))))
 
         def scan(value):
             if value["image"] is None:
