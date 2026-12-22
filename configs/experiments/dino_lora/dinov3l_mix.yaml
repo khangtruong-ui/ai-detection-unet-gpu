@@ -9,7 +9,9 @@ data:
   image_size: [512, 512]
   batch_size: 12
   num_workers: 11
-  dedup_hamming: 2          # drop training images this close (64-bit dHash) to any benchmark image
+  # drop training images this close (64-bit dHash) to any benchmark image. CASIA-v2.0 train overlaps the
+  # benchmark's CASIA_V2 test images (scripts/audit_casia_overlap.py), so it gets a much wider margin.
+  dedup_hamming: 2
   # weight = sampling probability; shards = how many evenly spaced shards to download
   # key_prefix restricts OpenSDID+ to its partially edited shards (the only ones with masks)
   sources:
@@ -20,7 +22,7 @@ data:
     - {name: opensdi_sd2,  repo: "nebula/OpenSDIDplus",    pattern: "data/sd2-*",  key_prefix: "partial/sd2/fake",  shards: 5,  weight: 0.07}
     - {name: deal300k,     repo: "FlyHorseJ/DEAL-300K",    pattern: "train-*.parquet", shards: 10, weight: 0.14}
     - {name: sid_set,      repo: "saberzl/SID_Set",        pattern: "data/train-*", shards: 8,  weight: 0.12, keep_synthetic: 0.03, keep_real: 0.2}
-    - {name: casia2,       repo: "KhangTruong/MVSS-train-set", pattern: "data/train-casia-v2.0-*", shards: 99, weight: 0.12}
+    - {name: casia2,       repo: "KhangTruong/MVSS-train-set", pattern: "data/train-casia-v2.0-*", shards: 99, weight: 0.12, dedup_hamming: 10}
     - {name: defacto,      repo: "KhangTruong/MVSS-train-set", pattern: "data/train-defacto-84k-*", shards: 10, weight: 0.10}
 
 model:

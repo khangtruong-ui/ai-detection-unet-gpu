@@ -237,7 +237,7 @@ class MixStream(IterableDataset):
                     continue
                 if self.bench.size:
                     diff = np.bitwise_xor(self.bench, np.uint64(dhash(pair[0])))
-                    if int(np.bitwise_count(diff).min()) <= self.hamming:
+                    if int(np.bitwise_count(diff).min()) <= int(self.sources[i].get("dedup_hamming", self.hamming)):
                         continue
                 yield to_tensors(*augment(*pair, self.size, rng))
             except (OSError, ValueError):  # corrupt image

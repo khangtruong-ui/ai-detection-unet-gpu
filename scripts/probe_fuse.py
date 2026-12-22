@@ -135,15 +135,31 @@ def routed_metrics(choice: np.ndarray, base: Dict, experts: List[Dict]) -> Dict[
     return out
 
 
-def summarise(name, m, base_m, gt, datasets) -> Dict:
+def summarise(name, m, base_m, gt, datasets, exclude: Tuple[str, ...] = ()) -> Dict:
     pos = gt.reshape(len(gt), -1).any(1)
     delta = (m["iou"] - base_m["iou"])[pos]
     lo, hi = paired_ci(delta)
     per = {str(d): float(m["iou"][pos & (datasets == d)].mean()) for d in np.unique(datasets) if (pos & (datasets == d)).any()}
-    return {
+    out = {
         "variant": name, "n": int(pos.sum()), "iou": float(m["iou"][pos].mean()), "f1": float(m["f1"][pos].mean()),
         "delta_iou": float(delta.mean()), "delta_ci95": [lo, hi], "per_dataset_iou": per,
     }
+    if exclude:
+        keep = pos & ~np.isin(datasets, exclude)
+        d = (m["iou"] - base_m["iou"])[keep]
+        out["excluding"] = {"datasets": list(exclude), "n": int(keep.sum()), "iou": float(m["iou"][keep].mean()),
+                            "f1": float(m["f1"][keep].mean()), "delta_iou": float(d.mean()), "delta_ci95": list(paired_ci(d))}
+    return out
+
+
+def line(r: Dict) -> str:
+    text = (f"{r['variant']:32s} iou {r['iou']:.4f} f1 {r['f1']:.4f} d {r['delta_iou']:+.4f} "
+            f"[{r['delta_ci95'][0]:+.4f}, {r['delta_ci95'][1]:+.4f}]")
+    x = r.get("excluding")
+    if x:
+        text += (f" || without {','.join(x['datasets'])}: iou {x['iou']:.4f} f1 {x['f1']:.4f} d {x['delta_iou']:+.4f} "
+                 f"[{x['delta_ci95'][0]:+.4f}, {x['delta_ci95'][1]:+.4f}]")
+    return text
 
 
 def main() -> None:
@@ -153,6 +169,10 @@ def main() -> None:
     ap.add_argument("--expert", nargs="+", required=True)
     ap.add_argument("--report", nargs="*", default=[], help="variants to score on eval (chosen from dev)")
     ap.add_argument("--router-l2", type=float, default=30.0)
+    ap.add_argument(
+        "--exclude", nargs="*", default=["CASIA_V2"],
+        help="also report without these sub-datasets (CASIA_V2 test images overlap CASIA-v2.0 training data)",
+    )
     ap.add_argument(
         "--fit-probes", default=None,
         help="probe dir of non-benchmark images (build_source_val.py); adds 'srcroute' routers fit only there",
@@ -197,11 +217,11 @@ def main() -> None:
     gt, ds, maps, singles, feats = load("dev")
     base, exp = singles[0], singles[1:]
     results = {"dev": [], "eval": []}
-    results["dev"].append(summarise(args.baseline, base, base, gt, ds))
+    results["dev"].append(summarise(args.baseline, base, base, gt, ds, tuple(args.exclude)))
     for j, e in enumerate(args.expert):
-        results["dev"].append(summarise(e, exp[j], base, gt, ds))
+        results["dev"].append(summarise(e, exp[j], base, gt, ds, tuple(args.exclude)))
         for name, fn in pair_variants(e).items():
-            results["dev"].append(summarise(name, evaluate(fn, gt, [maps[0], maps[j + 1]], post, pool), base, gt, ds))
+            results["dev"].append(summarise(name, evaluate(fn, gt, [maps[0], maps[j + 1]], post, pool), base, gt, ds, tuple(args.exclude)))
 
     gains = np.stack([m["iou"] - base["iou"] for m in exp], 1)
     routers = {}
@@ -213,18 +233,17 @@ def main() -> None:
         for k in range(10):
             r = fit_router(feats[folds != k], gains[folds != k][:, cols], args.router_l2)
             choice[folds == k] = r(feats[folds == k])
-        results["dev"].append(summarise(name, routed_metrics(choice, base, [exp[j] for j in cols]), base, gt, ds))
-        results["dev"].append(summarise(name.replace("route", "ORACLE"), oracle(cols, base, exp), base, gt, ds))
+        results["dev"].append(summarise(name, routed_metrics(choice, base, [exp[j] for j in cols]), base, gt, ds, tuple(args.exclude)))
+        results["dev"].append(summarise(name.replace("route", "ORACLE"), oracle(cols, base, exp), base, gt, ds, tuple(args.exclude)))
 
     for name, (router, cols) in source_routers.items():
         m = routed_metrics(router(feats), base, [exp[j] for j in cols])
-        results["dev"].append(summarise(name, m, base, gt, ds))
+        results["dev"].append(summarise(name, m, base, gt, ds, tuple(args.exclude)))
 
     results["dev"].sort(key=lambda r: -r["iou"])
     print("== dev ==")
     for r in results["dev"]:
-        print(f"{r['variant']:32s} iou {r['iou']:.4f} f1 {r['f1']:.4f} d {r['delta_iou']:+.4f} "
-              f"[{r['delta_ci95'][0]:+.4f}, {r['delta_ci95'][1]:+.4f}]")
+        print(line(r))
 
     if args.report:
         gt, ds, maps, singles, feats = load("eval")
@@ -242,10 +261,9 @@ def main() -> None:
             else:
                 e = name.split(":")[0]
                 m = evaluate(pair_variants(e)[name], gt, [maps[0], maps[names.index(e)]], post, pool)
-            r = summarise(name, m, base, gt, ds)
+            r = summarise(name, m, base, gt, ds, tuple(args.exclude))
             results["eval"].append(r)
-            print(f"{r['variant']:32s} iou {r['iou']:.4f} f1 {r['f1']:.4f} d {r['delta_iou']:+.4f} "
-                  f"[{r['delta_ci95'][0]:+.4f}, {r['delta_ci95'][1]:+.4f}]")
+            print(line(r))
             print("   " + "  ".join(f"{k}={v:.3f}" for k, v in r["per_dataset_iou"].items()))
 
     if args.out:
