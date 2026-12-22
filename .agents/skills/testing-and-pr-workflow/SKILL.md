@@ -79,3 +79,7 @@ gh pr list --head "$CURRENT_BRANCH" --state open
 - **If an open PR already exists for the current branch**: Push your commits to the same branch and update the existing PR title/body (`gh pr edit`) or post a structured update comment (`gh pr comment`). **Never open a duplicate PR.**
 - **If no PR exists** (and the user did not ask to push directly to `main`): Create a clean feature/fix/research branch, push it, and open a PR with `gh pr create`.
 - Before pushing, run `git status` and `git diff --stat` to ensure no stray checkpoints, logs, or ad-hoc root JSON files are staged.
+
+## Field notes
+- `gh pr edit` on this repo can print a "Projects (classic) is being deprecated" GraphQL error and **silently leave the body unchanged**. Use `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@file.md`, then read it back.
+- `reports/` is in `.gitignore`: put anything that belongs in a PR under `docs/`.
