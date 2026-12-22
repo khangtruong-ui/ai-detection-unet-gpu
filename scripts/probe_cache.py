@@ -113,12 +113,21 @@ def main() -> None:
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--num-workers", type=int, default=8)
     ap.add_argument("--image-size", type=int, default=0, help="override protocol image size (specialist models)")
+    ap.add_argument(
+        "--data-dir", default=None,
+        help="local copy of the protocol dataset (flat cross_test-*.parquet); random access over the network thrashes",
+    )
+    ap.add_argument("--raw-input", action="store_true", help="feed [0,1] images instead of ImageNet-normalized")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
     overrides = ["data.batch_size=4", "data.num_workers=2"]
     if args.image_size:
         overrides.append(f"data.image_size=[{args.image_size},{args.image_size}]")
+    if args.data_dir:
+        overrides.append(f"data.dataset_name={args.data_dir}")
+    if args.raw_input:
+        overrides.append("data.normalize=false")
     config = load_config(PROTOCOL, overrides=overrides)
     dataset = create_eval_dataloader(config).dataset
     labels = [str(d) for d in extract_domain_labels(dataset, domain_column="dataset")]
