@@ -134,6 +134,10 @@ def main() -> None:
         "--data-dir", default=None,
         help="local copy of the protocol dataset (flat cross_test-*.parquet); random access over the network thrashes",
     )
+    ap.add_argument(
+        "--upsample-to", type=int, default=0,
+        help="set the model's `input_size`: it upsamples the loaded image itself, as the `routed` model does",
+    )
     ap.add_argument("--raw-input", action="store_true", help="feed [0,1] images instead of ImageNet-normalized")
     args = ap.parse_args()
 
@@ -160,6 +164,10 @@ def main() -> None:
             continue
         # a YAML path means "pretrained expert built from its config" (sid-cross-eval --model-configs)
         model = build_model(load_config(ckpt)) if ckpt.endswith((".yaml", ".yml")) else UNet.from_checkpoint(ckpt)
+        if args.upsample_to:
+            if not hasattr(model, "input_size"):
+                raise SystemExit(f"--upsample-to: {name} has no input_size setting")
+            model.input_size = args.upsample_to
         model = model.to(device).eval()
         if spec.fp8_enabled:
             model, _ = prepare_model_for_fp8_inference(model, spec)
