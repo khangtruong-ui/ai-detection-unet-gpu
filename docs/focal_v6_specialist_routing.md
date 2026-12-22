@@ -87,6 +87,9 @@ numbers are lower than section 4.1. Same scorer, specialist input upsampled (T4,
 | v5 ↔ specialist, confidence (**default**) | **0.6977** | 0.6892 | 0.7609 | +0.244 [+0.226, +0.262] | 0.6727 |
 | v5 ↔ specialist, linear router | 0.6923 | 0.6957 | 0.7677 | +0.250 [+0.232, +0.268] | 0.6829 |
 
+The gap to section 4.1 is from upsampling alone: on the same T4, loading at 768 px gives 0.6521 (specialist),
+0.7042 (confidence) and 0.7114 (linear), which matches the L4 numbers above.
+
 The default is the confidence rule: it uses no benchmark labels and was the better rule on dev.
 `rule: "linear"` with `configs/experiments/routed/router_focal_dinov3.json` selects the router.
 
