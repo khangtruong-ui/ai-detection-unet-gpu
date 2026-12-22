@@ -36,6 +36,13 @@ from sid_unet.utils.precision import prepare_model_for_fp8_inference, resolve_pr
 PROTOCOL = "configs/cross-eval/MVSS-v1-protocol.yaml"
 
 
+def save_atomic(path: str, **arrays) -> None:
+    """A killed run must not leave a truncated file that a later run would treat as done."""
+    tmp = path + ".tmp.npz"
+    np.savez_compressed(tmp, **arrays)
+    os.replace(tmp, path)
+
+
 def select_indices(labels: List[str], per_dataset: int, dev_per_dataset: int, seed: int) -> Dict[str, List[int]]:
     """Reproduce ``SIDMapDataset``'s stratified sample, then draw a disjoint dev set from the rest."""
     by_domain: Dict[str, List[int]] = {}
@@ -151,11 +158,11 @@ def main() -> None:
             print(f"[{name} / {split}] {len(indices[split])} images, precision={spec.mode}", flush=True)
             probs, gts, names = predict(model, loader, device, spec, need_gt)
             if need_gt:
-                np.savez_compressed(
+                save_atomic(
                     f"{args.out}/gt_{split}.npz", gt=np.packbits(gts, axis=None), shape=gts.shape,
                     dataset=np.array(names), row=np.array(indices[split]),
                 )
-            np.savez_compressed(f"{args.out}/prob_{name}_{split}.npz", prob=probs, row=np.array(indices[split]))
+            save_atomic(f"{args.out}/prob_{name}_{split}.npz", prob=probs, row=np.array(indices[split]))
         del model
         torch.cuda.empty_cache()
     print("PROBE_CACHE_DONE", flush=True)
