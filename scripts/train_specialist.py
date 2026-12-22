@@ -98,22 +98,42 @@ def filter_by_key(repo: str, files: List[str], prefix: str) -> List[str]:
     return [f for f, k in zip(files, keys) if k.startswith(prefix)]
 
 
+def has_positive_rows(path: str) -> bool:
+    pf = pq.ParquetFile(path)
+    if "mask" not in pf.schema_arrow.names:
+        return False
+    batch = next(pf.iter_batches(batch_size=16, columns=["mask"]))
+    return any(v is not None and v.get("bytes") is not None and _open(v).convert("L").getextrema()[1] >= 128
+               for v in batch.column("mask").to_pylist())
+
+
 def fetch_source(src: Dict, root: str) -> Dict:
-    """Download evenly spaced shards of one source; the last shard is held out for validation."""
+    """Download evenly spaced shards of one source; one shard with tampered rows is held out."""
     from huggingface_hub import HfApi, hf_hub_download
 
+    os.makedirs(root, exist_ok=True)
+    cache = os.path.join(root, f"_split_{src['name']}.json")
+    key = [src["repo"], src["pattern"], src.get("key_prefix"), int(src["shards"])]
+    if os.path.exists(cache):
+        with open(cache) as f:
+            saved = json.load(f)
+        if saved["key"] == key:
+            return {**src, "train_files": saved["train_files"], "val_file": saved["val_file"]}
     files = sorted(f for f in HfApi().list_repo_files(src["repo"], repo_type="dataset")
                    if fnmatch.fnmatch(f, src["pattern"]))
     if src.get("key_prefix"):
         files = filter_by_key(src["repo"], files, src["key_prefix"])
     if len(files) < 2:
         raise RuntimeError(f"{src['name']}: {src['pattern']} matched {len(files)} files in {src['repo']}")
-    n = min(int(src["shards"]), len(files) - 1)
-    picked = [files[int(i * (len(files) - 1) / n)] for i in range(n)]
-    held = files[-1]
+    n = min(int(src["shards"]) + 1, len(files))
+    picked = [files[int(i * (len(files) - 1) / max(1, n - 1))] for i in range(n)]
     local = [hf_hub_download(src["repo"], f, repo_type="dataset",
-                             local_dir=os.path.join(root, src["repo"].split("/")[-1])) for f in picked + [held]]
-    return {**src, "train_files": local[:-1], "val_file": local[-1]}
+                             local_dir=os.path.join(root, src["repo"].split("/")[-1])) for f in picked]
+    held = next((p for p in reversed(local) if has_positive_rows(p)), local[-1])
+    train = [p for p in local if p != held]
+    with open(cache, "w") as f:
+        json.dump({"key": key, "train_files": train, "val_file": held}, f)
+    return {**src, "train_files": train, "val_file": held}
 
 
 def row_to_pair(row: Dict, src: Dict, rng: random.Random):
