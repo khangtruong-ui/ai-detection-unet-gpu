@@ -83,18 +83,23 @@ class ThreadedBatches:
 
 
 @torch.inference_mode()
-def predict(model, loader, device, spec, want_gt: bool):
+def predict(model, loader, device, spec, want_gt: bool, out_size: int = 0, tta: bool = False):
     probs, gts, names = [], [], []
     use_amp = spec.amp_enabled and device.type == "cuda"
     t0 = time.time()
     for i, batch in enumerate(loader):
         images = batch["image"].to(device, non_blocking=True)
-        with torch.amp.autocast(device_type=device.type, dtype=spec.amp_dtype, enabled=use_amp):
-            out = model(images)
-        logits = out[0] if isinstance(out, (tuple, list)) else (out["mask_logits"] if isinstance(out, dict) else out)
-        if logits.shape[1] != 1:
-            logits = logits[:, :1]
-        p = torch.sigmoid(logits.float())
+        def forward(x):
+            with torch.amp.autocast(device_type=device.type, dtype=spec.amp_dtype, enabled=use_amp):
+                out = model(x)
+            y = out[0] if isinstance(out, (tuple, list)) else (out["mask_logits"] if isinstance(out, dict) else out)
+            return torch.sigmoid(y[:, :1].float())
+
+        p = forward(images)
+        if tta:
+            p = (p + forward(images.flip(-1)).flip(-1)) / 2
+        if out_size and p.shape[-1] != out_size:
+            p = torch.nn.functional.interpolate(p, size=(out_size, out_size), mode="bilinear", align_corners=False)
         # floor keeps ``stored >= 128`` equivalent to ``p >= 128/255`` (~0.502)
         probs.append(torch.round(p * 255.0).to(torch.uint8)[:, 0].cpu().numpy())
         if want_gt:
@@ -119,7 +124,12 @@ def main() -> None:
     ap.add_argument("--dev-per-dataset", type=int, default=40)
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--num-workers", type=int, default=8)
-    ap.add_argument("--image-size", type=int, default=0, help="override protocol image size (specialist models)")
+    ap.add_argument(
+        "--image-size", type=int, default=0,
+        help="load images at this size; probabilities are resized back to 512 so ground truth stays unchanged",
+    )
+    ap.add_argument("--tta", action="store_true", help="average with the horizontally flipped prediction")
+    ap.add_argument("--precision", default=None, help="fp8 / fp16 / bf16 / fp32 (default: auto, as sid-cross-eval)")
     ap.add_argument(
         "--data-dir", default=None,
         help="local copy of the protocol dataset (flat cross_test-*.parquet); random access over the network thrashes",
@@ -142,7 +152,7 @@ def main() -> None:
     print({k: len(v) for k, v in indices.items()}, "of", len(labels), "rows", flush=True)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    spec = resolve_precision_spec(config, device=device)
+    spec = resolve_precision_spec(config, mode=args.precision, device=device)
     for item in args.model:
         name, ckpt = item.split("=", 1)
         todo = [s for s in args.sets if not os.path.exists(f"{args.out}/prob_{name}_{s}.npz")]
@@ -151,12 +161,16 @@ def main() -> None:
         # a YAML path means "pretrained expert built from its config" (sid-cross-eval --model-configs)
         model = build_model(load_config(ckpt)) if ckpt.endswith((".yaml", ".yml")) else UNet.from_checkpoint(ckpt)
         model = model.to(device).eval()
-        model, _ = prepare_model_for_fp8_inference(model, spec)
+        if spec.fp8_enabled:
+            model, _ = prepare_model_for_fp8_inference(model, spec)
         for split in todo:
             need_gt = not os.path.exists(f"{args.out}/gt_{split}.npz")
+            if need_gt and args.image_size not in (0, 512):
+                raise SystemExit("create the 512px ground truth first (run any model without --image-size)")
             loader = ThreadedBatches(dataset, indices[split], args.batch_size, args.num_workers)
             print(f"[{name} / {split}] {len(indices[split])} images, precision={spec.mode}", flush=True)
-            probs, gts, names = predict(model, loader, device, spec, need_gt)
+            out_size = 512 if args.image_size else 0
+            probs, gts, names = predict(model, loader, device, spec, need_gt, out_size=out_size, tta=args.tta)
             if need_gt:
                 save_atomic(
                     f"{args.out}/gt_{split}.npz", gt=np.packbits(gts, axis=None), shape=gts.shape,
