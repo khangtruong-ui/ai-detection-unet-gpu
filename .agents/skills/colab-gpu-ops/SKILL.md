@@ -52,3 +52,10 @@ colab stop -s sid                            # ALWAYS
 - `sid-cross-eval` skips a (checkpoint, config) pair already in any master report **or in the checkpoint's HF-cache `cross_eval_reports/`**: for sub-sampled probes pass `--force --output-dir <new dir>`.
 - Resuming `--resume-repo hf://repo:checkpoints/checkpoint_best.pt` continues at the stored epoch and *extends* `training.epochs` (epochs=1 from a 3-epoch checkpoint runs two epochs).
 - Local training datasets: `parquet-dataset-loader` resolves splits for a local dir only for **flat, split-prefixed files** (`train-0000x-of-N.parquet`, `validation-...`) at the top level; `data/train/` sub-folders collapse into one split (silent train/val leakage).
+
+## Field notes (L4 specialist + routing session, Dec 2026)
+- `colab exec` sometimes **hangs before the code reaches the kernel** (kernel stays IDLE, local process never returns). Wrap every call: print a marker first, run under `timeout 90`, retry if the marker is missing. Keep remote commands short and start long work with `nohup ... &`.
+- A second `colab new` while one GPU session is active answered "Allocation refused (precondition failed)" for both L4 and T4: plan for one VM and queue work on it.
+- Random-access reads of a Hub parquet dataset from many threads **thrash the row-group cache** (17 GB pulled for a 6.6 GB set, GPU at 0 %). `snapshot_download` once, move the shards to a flat directory (`cross_test-*.parquet`) and point `data.dataset_name` at it (`scripts/probe_cache.py --data-dir`).
+- A killed job can leave a truncated `.npz`/`.pt` that "skip if exists" logic treats as done: write to a temp name and `os.replace`.
+- L4 throughput (512 px, bf16): DINOv3 ViT-L + LoRA on all blocks ≈ 11 img/s (batch 12, 11 GB); frozen ViT-L ≈ 26; DINOv2 ViT-B + LoRA ≈ 29. FOCAL v5 inference ≈ 1 img/s (FP8, batch 4, 12 GB).
