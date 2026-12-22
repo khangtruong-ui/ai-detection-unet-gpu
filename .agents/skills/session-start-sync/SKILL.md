@@ -24,6 +24,6 @@ Afterwards continue on the checked-out PR branch: **push to it and update that P
 ## 2. Shared skills rule (Claude Code and Antigravity see the same files)
 - The **only** copy of each skill is `.agents/skills/<name>/SKILL.md`. `.claude/skills` is a symlink to it, so an edit by either agent is instantly visible to the other.
 - Add or update skills by writing into `.agents/skills/` (writing via `.claude/skills/` also works, as it resolves to the same files). **Never** replace the symlink with a copied directory.
-- When a task teaches you something reusable (a command that worked, a pitfall), update the relevant skill in the same PR; list new skills in the AGENTS.md "Workspace Skills" block.
+- When a task teaches you something reusable (a command that worked, a pitfall), update the relevant skill in the same PR; list new skills in the AGENTS.md "Workspace Skills" block. Full rules: `skill-authoring`.
 - New/changed skills are loaded by a fresh session; tell the user to restart if they need them immediately.
 - Skills must stay agent-neutral: plain Markdown + `name`/`description` frontmatter, no tool names specific to one agent.

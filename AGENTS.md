@@ -12,6 +12,8 @@ This document provides repository context, operating rules, workflows, and hardw
 > - `.agents/skills/colab-gpu-ops/SKILL.md` — Drive Colab GPU runtimes with the `colab` CLI (login, run, usage, stop).
 > - `.agents/skills/kaggle-ops/SKILL.md` — Kaggle quota, kernels on GPU, datasets and models via the `kaggle` CLI.
 > - `.agents/skills/hf-hub-ops/SKILL.md` — Hugging Face `hf` CLI: login, repos, upload/download, credits, cache cleanup.
+> - `.agents/skills/gpu-capacity-wait/SKILL.md` — Crowded Colab/Kaggle runtimes: prepare first, retry safely, queue enough useful work per session.
+> - `.agents/skills/skill-authoring/SKILL.md` — Agents write or update skills while coding and push them with the PR.
 >
 > **Compatibility**: `.claude/skills` is a symlink to `.agents/skills`, so Claude Code (which reads `.claude/skills/`) and Antigravity share one copy. Add new skills under `.agents/skills/` only. Any agent that updates a skill updates it for both.
 

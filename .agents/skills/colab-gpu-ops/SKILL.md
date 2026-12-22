@@ -44,7 +44,7 @@ colab stop -s sid                            # ALWAYS
 - Pass untrusted strings via `--env NAME=VALUE`, never interpolated into `!` lines.
 
 ## Field notes (L4 session, Dec 2026)
-- `colab new --gpu L4` can answer **HTTP 503** (no capacity) for 10-20 min: loop it (`sleep 60` between tries) in a detached script instead of giving up or downgrading the GPU.
+- `colab new --gpu L4` can answer **HTTP 503** (no capacity) for 10-20 min: loop it (`sleep 60` between tries) in a detached script instead of giving up or downgrading the GPU. Full waiting procedure: `gpu-capacity-wait`.
 - `colab ssh` needs `~/.ssh/id_*`; without a key use `colab exec -f script.py`, where the script `subprocess.Popen(..., start_new_session=True)`s the job (pass `--env HF_TOKEN=...` on the `exec` call; the child inherits it) and later `exec` calls read the log. Keep each `exec` short (`--timeout` is *silence* timeout).
 - A fresh L4 VM (Python 3.13, torch 2.14+cu130, 12 vCPU, 52 GB RAM, 23 GB VRAM) installs the repo with `uv pip install --system -e '.[all]'` in ~1 min; `sid-*` entrypoints land in `/usr/local/bin`.
 - `sid-train --override` is **not repeatable** (last flag wins): pass several values after one flag.
