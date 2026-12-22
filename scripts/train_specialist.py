@@ -77,12 +77,35 @@ def benchmark_hashes(bench_dir: str) -> np.ndarray:
     return arr
 
 
+def filter_by_key(repo: str, files: List[str], prefix: str) -> List[str]:
+    """Keep shards whose first row's ``key`` starts with ``prefix`` (reads only that column remotely).
+
+    OpenSDID+ shards are sorted: fully synthetic, then authentic, then the partially edited images that
+    carry masks, so shard choice matters.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from huggingface_hub import HfFileSystem
+
+    fs = HfFileSystem()
+
+    def first_key(f: str) -> str:
+        with fs.open(f"datasets/{repo}/{f}", "rb") as handle:
+            pf = pq.ParquetFile(handle)
+            return next(pf.iter_batches(batch_size=1, row_groups=[0], columns=["key"])).column("key")[0].as_py()
+
+    with ThreadPoolExecutor(8) as pool:
+        keys = list(pool.map(first_key, files))
+    return [f for f, k in zip(files, keys) if k.startswith(prefix)]
+
+
 def fetch_source(src: Dict, root: str) -> Dict:
     """Download evenly spaced shards of one source; the last shard is held out for validation."""
     from huggingface_hub import HfApi, hf_hub_download
 
     files = sorted(f for f in HfApi().list_repo_files(src["repo"], repo_type="dataset")
                    if fnmatch.fnmatch(f, src["pattern"]))
+    if src.get("key_prefix"):
+        files = filter_by_key(src["repo"], files, src["key_prefix"])
     if len(files) < 2:
         raise RuntimeError(f"{src['name']}: {src['pattern']} matched {len(files)} files in {src['repo']}")
     n = min(int(src["shards"]), len(files) - 1)
@@ -105,7 +128,7 @@ def row_to_pair(row: Dict, src: Dict, rng: random.Random):
             return None
         mask = None
     elif mask is None:  # fully synthetic image: every pixel is generated
-        if rng.random() > float(src.get("keep_synthetic", 0.15)):
+        if rng.random() > float(src.get("keep_synthetic", 0.03)):
             return None
         return image.convert("RGB"), Image.new("L", image.size, 255)
     image = image.convert("RGB")
