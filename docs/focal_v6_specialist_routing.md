@@ -90,7 +90,25 @@ SID_CROSS_EVAL_PLACEHOLDER
 
 ### 4.3 Per sub-dataset
 
-PER_DATASET_PLACEHOLDER
+Test IoU. The first four columns use the specialist upsampling the 512 px input (what the model does).
+
+| Sub-dataset | FOCAL v5 | Specialist | Routed, confidence | Routed, linear | Routed, linear, 768 px load |
+|---|---:|---:|---:|---:|---:|
+| COCO_Inpaint | 0.020 | 0.432 | 0.418 | 0.430 | 0.445 |
+| IMD2020 | 0.057 | 0.560 | 0.539 | 0.552 | 0.630 |
+| OpenSDID_SDXL | 0.084 | 0.681 | 0.666 | 0.679 | 0.702 |
+| OpenSDID_SD1.5 | 0.117 | 0.725 | 0.713 | 0.719 | 0.740 |
+| OpenSDID_Flux.1 | 0.220 | 0.720 | 0.710 | 0.717 | 0.748 |
+| HiFi_IFDL | 0.415 | 0.198 | 0.299 | 0.387 | 0.385 |
+| SAGI-D | 0.443 | 0.795 | 0.776 | 0.792 | 0.813 |
+| CocoGlide | 0.495 | 0.849 | 0.838 | 0.840 | 0.833 |
+| NIST16 | 0.520 | 0.595 | 0.682 | 0.698 | 0.693 |
+| IMD2020_RealLife | 0.604 | 0.524 | 0.613 | 0.607 | 0.591 |
+| Coverage | 0.607 | 0.594 | 0.671 | 0.670 | 0.680 |
+| CASIA_V1 | 0.840 | 0.832 | 0.867 | 0.871 | 0.868 |
+| CASIA_V2 | 0.894 | 0.739 | 0.901 | 0.860 | 0.875 |
+| Columbia_Gray | 0.946 | 0.674 | 0.953 | 0.914 | 0.945 |
+| **mean over images** | **0.445** | **0.638** | **0.689** | **0.696** | **0.711** |
 
 ## 5. Leak audit of the specialist
 
@@ -112,7 +130,8 @@ No `CASIA_V2` test picture reached the specialist's training (the 10-bit filter 
 * The gain is measured on **known domains**: the training sources include the generators behind several
   sub-datasets (OpenSDID, SID_Set, CASIA). It says little about a generator neither model has seen.
 * The linear router uses benchmark labels (from disjoint images). The confidence rule and source router use none.
-* `HiFi_IFDL` gets worse with routing (0.415 → 0.385), and the specialist alone scores 0.22 there.
+* `HiFi_IFDL` gets worse with routing (0.415 → 0.299 with the confidence rule, 0.387 with the linear router); the
+  specialist alone scores 0.20 there. `Columbia_Gray` also dips with the linear router (0.946 → 0.914).
 * The metric ignores authentic images, so false positives on clean images are not measured.
 * Test results were computed for more than one specialist (512 and 768 px). Choices were made on dev.
 * An earlier no-training baseline (FOCAL ↔ MaskCLIP ↔ TruFor router) reached 0.5051.
