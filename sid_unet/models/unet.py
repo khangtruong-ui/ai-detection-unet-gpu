@@ -554,6 +554,10 @@ def build_model(config: Any) -> nn.Module:
     model_name = str(model_cfg.get("name", "unet")).lower()
     backbone = str(model_cfg.get("backbone", "")).lower()
 
+    if model_name in ("routed", "routed_localizer"):
+        from sid_unet.models.routed import build_routed
+        return build_routed(model_cfg)
+
     if model_name in ("dino_lora", "dino-lora", "dinolora"):
         from sid_unet.models.dino_lora import DEFAULT_BACKBONE, DinoLoRALocalizer
         return DinoLoRALocalizer(

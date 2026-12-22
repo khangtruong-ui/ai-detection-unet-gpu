@@ -129,6 +129,7 @@ def fit_router(x: np.ndarray, gains: np.ndarray, l2: float) -> Callable[[np.ndar
         best = pred.argmax(1)
         return np.where(pred[np.arange(len(q)), best] > 0, best, -1)
 
+    choose.params = {"mu": mu.tolist(), "sd": sd.tolist(), "theta": theta.T.tolist()}
     return choose
 
 
@@ -185,6 +186,10 @@ def main() -> None:
     ap.add_argument(
         "--fit-probes", default=None,
         help="probe dir of non-benchmark images (build_source_val.py); adds 'srcroute' routers fit only there",
+    )
+    ap.add_argument(
+        "--save-router", default=None,
+        help="write the dev-fitted router of the first expert, for the `routed` model (model.router_path)",
     )
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
@@ -250,6 +255,14 @@ def main() -> None:
             choice[folds == k] = r(feats[folds == k])
         results["dev"].append(summarise(name, routed_metrics(choice, base, [exp[j] for j in cols]), base, gt, ds, tuple(args.exclude)))
         results["dev"].append(summarise(name.replace("route", "ORACLE"), oracle(cols, base, exp), base, gt, ds, tuple(args.exclude)))
+
+    if args.save_router:
+        pair = routers[f"{args.expert[0]}:route"].params
+        if len(args.expert) != 1:
+            raise SystemExit("--save-router supports exactly one --expert")
+        with open(args.save_router, "w") as f:
+            json.dump({**pair, "theta": pair["theta"][0], "baseline": args.baseline, "expert": args.expert[0],
+                       "fit_on": "dev probes", "n_fit": int(len(gt))}, f, indent=1)
 
     for name, (router, cols) in source_routers.items():
         m = routed_metrics(router(feats), base, [exp[j] for j in cols])

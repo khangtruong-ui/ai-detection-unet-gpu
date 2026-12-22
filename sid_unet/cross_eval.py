@@ -379,6 +379,7 @@ def expand_config_patterns(patterns: List[str]) -> List[str]:
 CONFIG_CKPT_PREFIX = "config://"
 
 PRETRAINED_SELF_RESOLVING_MODELS = {
+    "routed",
     "sparsevit",
     "sparse_vit",
     "trufor",
