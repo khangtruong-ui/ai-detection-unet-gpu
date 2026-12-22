@@ -24,7 +24,7 @@ and no identical pair. Every table below is therefore also given **without `CASI
 | Model (`dino_lora`) | DINOv3 ViT-L/16 (timm), frozen, LoRA r=16 on every attention `qkv`, decoder over 4 layers |
 | Data (`configs/experiments/dino_lora/dinov3l_mix.yaml`) | OpenSDI/OpenSDID+ (SD1.5, SD2, SDXL, SD3, Flux partial edits), DEAL-300K, SID_Set, CASIA-v2.0, DEFACTO-84k |
 | Loss / optimiser | BCE (pos. weight 1.5) + Dice, AdamW, decoder `3e-4`, LoRA `1e-4`, EMA 0.998 |
-| Schedule | 12,500 steps at 512 px (batch 12), then a fine-tune at 768 px (best dev at step 2,625) |
+| Schedule | 12,500 steps at 512 px (batch 12), then 3,500 steps at 768 px (batch 5, decoder `1e-4`, LoRA `3e-5`; best dev at step 2,625) |
 
 Training images within 2 bits (64-bit difference hash) of any benchmark image are dropped (10 bits for CASIA-v2.0).
 
@@ -38,7 +38,7 @@ Training images within 2 bits (64-bit difference hash) of any benchmark image ar
 | DINOv2 ViT-B + LoRA | 0.377 |
 
 Inference size on that checkpoint: 512 → 0.506, 768 → 0.542, 1024 → 0.547.
-The longer runs reached 0.611 (512 px, step 11,250) and 0.648 (768 px fine-tune, step 2,625).
+During training the longer runs peaked at 0.611 (512 px run, scored at 512, step 11,250) and 0.648 (768 px stage, scored at 768, step 2,625).
 
 ## 3. Routing
 
@@ -66,12 +66,27 @@ Metric: per-image IoU / F1 at 0.5 after the protocol post-processing, averaged o
 | v5 ↔ specialist, confidence | 0.7026 | 0.7728 | +0.257 [+0.239, +0.275] | 0.6871 |
 | v5 ↔ specialist, linear router | **0.7109** | **0.7809** | +0.266 [+0.247, +0.284] | **0.6982** |
 
-The 768 px fine-tune won on dev (0.648 vs 0.611) and was kept for that reason. On test the 512 px run is slightly
-better alone (0.658 vs 0.651) and slightly worse routed (0.701 vs 0.711): treat the two as equal.
+Both checkpoints are scored at 768 px here, and they are close. On dev the 512 px run is marginally better alone
+(0.651 vs 0.647) and the fine-tune better routed (linear 0.709 vs 0.704, confidence 0.709 vs 0.698), so the
+fine-tune was kept. On test it is again slightly worse alone (0.651 vs 0.658) and slightly better routed
+(0.711 vs 0.701).
 
 ### 4.2 End to end
 
-END_TO_END_PLACEHOLDER
+The `routed` model (`configs/experiments/routed/focal_dinov3.yaml`) gets the protocol's 512 px image and upsamples
+it to 768 px for the specialist. That loses detail compared with loading the original at 768 px, so the end-to-end
+numbers are lower than section 4.1. Same scorer, specialist input upsampled (T4, fp16):
+
+| System | dev IoU | test IoU | F1 | Δ IoU vs v5 | without CASIA_V2 |
+|---|---:|---:|---:|---:|---:|
+| Specialist alone | 0.6351 | 0.6375 | 0.7190 | +0.192 [+0.170, +0.213] | 0.6297 |
+| v5 ↔ specialist, confidence (**default**) | **0.6977** | 0.6892 | 0.7609 | +0.244 [+0.226, +0.262] | 0.6727 |
+| v5 ↔ specialist, linear router | 0.6923 | 0.6957 | 0.7677 | +0.250 [+0.232, +0.268] | 0.6829 |
+
+The default is the confidence rule: it uses no benchmark labels and was the better rule on dev.
+`rule: "linear"` with `configs/experiments/routed/router_focal_dinov3.json` selects the router.
+
+SID_CROSS_EVAL_PLACEHOLDER
 
 ### 4.3 Per sub-dataset
 
@@ -113,8 +128,11 @@ sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
 # train the specialist
 python scripts/train_specialist.py --config configs/experiments/dino_lora/dinov3l_mix.yaml \
   --benchmark-dir crosstest --data-root train_src --out outputs/s512 --steps 12500
-# 768 px stage: the same command with --init-from outputs/s512/checkpoint_best.pt and
-#   --override 'data.image_size=[768,768]' (plus a smaller batch and learning rates)
+# 768 px stage (history: vitl_lora_ft768/history.json)
+python scripts/train_specialist.py --config configs/experiments/dino_lora/dinov3l_mix.yaml \
+  --benchmark-dir crosstest --data-root train_src --out outputs/ft768 --steps 3500 --eval-every 875 \
+  --init-from outputs/s512/checkpoint_best.pt \
+  --override 'data.image_size=[768,768]' data.batch_size=5 training.learning_rate=0.0001 training.lora_learning_rate=0.00003
 
 # offline scoring of fusion rules
 python scripts/probe_cache.py --sets dev eval --out probes \
@@ -123,6 +141,11 @@ python scripts/probe_cache.py --sets dev eval --out probes --image-size 768 \
   --model ft768=hf://KhangTruong/focal-v6-specialist:vitl_lora_ft768/checkpoint_best.pt
 python scripts/probe_fuse.py --probes probes --baseline v5 --expert ft768 \
   --report ft768 ft768:route ft768:route_confidence
+# the same with the specialist upsampling the 512 px input, as the routed model does; also refits the router
+python scripts/probe_cache.py --sets dev eval --out probes --upsample-to 768 \
+  --model up768=hf://KhangTruong/focal-v6-specialist:vitl_lora_ft768/checkpoint_best.pt
+python scripts/probe_fuse.py --probes probes --baseline v5 --expert up768 \
+  --report up768 up768:route up768:route_confidence --save-router router.json
 ```
 
 ## 8. Checkpoints
