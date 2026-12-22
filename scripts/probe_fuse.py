@@ -25,7 +25,9 @@ import numpy as np
 from sid_unet.postprocessing import MaskPostProcessor
 
 
-def load_split(probes: str, split: str, names: List[str]) -> Tuple[np.ndarray, np.ndarray, Dict[str, np.ndarray]]:
+def load_split(
+    probes: str, split: str, names: List[str], drop_rows: Tuple[int, ...] = ()
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, np.ndarray]]:
     g = np.load(f"{probes}/gt_{split}.npz", allow_pickle=False)
     shape = tuple(int(x) for x in g["shape"])
     gt = np.unpackbits(g["gt"], count=int(np.prod(shape))).reshape(shape).astype(bool)
@@ -35,7 +37,10 @@ def load_split(probes: str, split: str, names: List[str]) -> Tuple[np.ndarray, n
         if not np.array_equal(d["row"], g["row"]):
             raise ValueError(f"row mismatch between gt and {name} on {split}")
         models[name] = d["prob"]
-    return gt, g["dataset"], models
+    keep = ~np.isin(g["row"], np.array(drop_rows, dtype=np.int64))
+    if keep.all():
+        return gt, g["dataset"], models
+    return gt[keep], g["dataset"][keep], {k: v[keep] for k, v in models.items()}
 
 
 def image_stats(p: np.ndarray) -> List[float]:
@@ -170,6 +175,10 @@ def main() -> None:
     ap.add_argument("--report", nargs="*", default=[], help="variants to score on eval (chosen from dev)")
     ap.add_argument("--router-l2", type=float, default=30.0)
     ap.add_argument(
+        "--leak-audit", default=None,
+        help="audit_eval_overlap.py output; eval images whose picture was trained on are dropped",
+    )
+    ap.add_argument(
         "--exclude", nargs="*", default=["CASIA_V2"],
         help="also report without these sub-datasets (CASIA_V2 test images overlap CASIA-v2.0 training data)",
     )
@@ -185,8 +194,14 @@ def main() -> None:
     names = [args.baseline, *args.expert]
     pool = ThreadPoolExecutor(12)
 
+    drop_rows: Tuple[int, ...] = ()
+    if args.leak_audit:
+        with open(args.leak_audit) as f:
+            drop_rows = tuple(r for d in json.load(f)["per_domain"].values() for r in d["trained_rows"])
+        print(f"dropping {len(drop_rows)} eval images whose picture is in the training data")
+
     def load(split):
-        gt, ds, probs = load_split(args.probes, split, names)
+        gt, ds, probs = load_split(args.probes, split, names, drop_rows if split == "eval" else ())
         maps = [probs[n] for n in names]
         singles = [evaluate(lambda p: p, gt, [m], post, pool) for m in maps]
         feats = np.array([router_features([m[i] / 255.0 for m in maps]) for i in range(len(gt))])
