@@ -304,5 +304,10 @@ python scripts/train_specialist.py --config configs/experiments/dino_lora/dinov3
 sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
   --checkpoints outputs/s512/checkpoint_best.pt --precision bf16 --samples-per-dataset 120
 ```
-The DINOv3 weights and anything derived from them carry the DINOv3 licence. Routing the specialist with FOCAL,
-the 768 px stage and the full commands are in `docs/focal_v6_specialist_routing.md`.
+The routed detector (FOCAL v5 or the specialist, chosen per image; `routed/focal_dinov3.yaml`) runs end to end:
+```bash
+sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
+  --model-configs configs/experiments/routed/focal_dinov3.yaml --samples-per-dataset 120 --no-detach
+```
+The DINOv3 weights and anything derived from them carry the DINOv3 licence. Results, the 768 px stage and the full
+commands are in `docs/focal_v6_specialist_routing.md`.
