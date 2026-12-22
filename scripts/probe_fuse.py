@@ -10,8 +10,8 @@ Variants are ranked on ``dev``; ``eval`` is printed only for the variants named 
 
 Usage::
 
-    python scripts/probe_fuse.py --probes /content/probes --baseline v5 --expert spec
-    python scripts/probe_fuse.py ... --report route_logreg mean_0.50 --out results.json
+    python scripts/probe_fuse.py --probes /content/probes --baseline v5 --expert maskclip spec
+    python scripts/probe_fuse.py ... --report route_all spec:route --out results.json
 """
 from __future__ import annotations
 
@@ -48,25 +48,29 @@ def image_stats(p: np.ndarray) -> List[float]:
     return [area, conf_fg, conf_bg, ambiguous, float(p.max()), float(p.mean())]
 
 
-def pair_features(a: np.ndarray, b: np.ndarray) -> List[float]:
-    fa, fb = a >= 0.5, b >= 0.5
-    union = np.logical_or(fa, fb).sum()
-    agree = float(np.logical_and(fa, fb).sum() / union) if union else 1.0
-    return image_stats(a) + image_stats(b) + [agree]
+def router_features(maps: List[np.ndarray]) -> List[float]:
+    """Per-image descriptors of every model plus each expert's agreement with the baseline."""
+    base_fg = maps[0] >= 0.5
+    out: List[float] = []
+    for i, p in enumerate(maps):
+        out.extend(image_stats(p))
+        if i:
+            fg = p >= 0.5
+            union = np.logical_or(base_fg, fg).sum()
+            out.append(float(np.logical_and(base_fg, fg).sum() / union) if union else 1.0)
+    return out
 
 
-def make_variants(base: str, expert: str) -> Dict[str, Callable[[np.ndarray, np.ndarray], np.ndarray]]:
-    v: Dict[str, Callable] = {base: lambda a, b: a, expert: lambda a, b: b}
-    for w in (0.25, 0.4, 0.5, 0.6, 0.75):
-        v[f"mean_{w:.2f}"] = lambda a, b, w=w: (1 - w) * a + w * b
-    v["max"] = np.maximum
-    v["min"] = np.minimum
-    v["noisy_or"] = lambda a, b: 1 - (1 - a) * (1 - b)
-    v["geomean"] = lambda a, b: np.sqrt(a * b)
-    v["route_confidence"] = lambda a, b: b if image_stats(b)[1] > image_stats(a)[1] else a
-    v["route_ambiguity"] = lambda a, b: b if image_stats(b)[3] < image_stats(a)[3] else a
+def pair_variants(expert: str) -> Dict[str, Callable[[np.ndarray, np.ndarray], np.ndarray]]:
+    """Label-free fusion rules of the baseline map ``a`` with one expert map ``b``."""
+    v: Dict[str, Callable] = {}
+    for w in (0.25, 0.5):
+        v[f"{expert}:mean_{w:.2f}"] = lambda a, b, w=w: (1 - w) * a + w * b
+    v[f"{expert}:max"] = np.maximum
+    v[f"{expert}:noisy_or"] = lambda a, b: 1 - (1 - a) * (1 - b)
+    v[f"{expert}:route_confidence"] = lambda a, b: b if image_stats(b)[1] > image_stats(a)[1] else a
     for t in (0.6, 0.7, 0.8, 0.9):
-        v[f"expert_if_conf>{t}"] = lambda a, b, t=t: b if ((b >= 0.5).any() and image_stats(b)[1] > t) else a
+        v[f"{expert}:if_conf>{t}"] = lambda a, b, t=t: b if ((b >= 0.5).any() and image_stats(b)[1] > t) else a
     return v
 
 
@@ -83,9 +87,11 @@ def score(pred_prob: np.ndarray, gt: np.ndarray, post: MaskPostProcessor) -> Dic
     }
 
 
-def evaluate(fn, gt, a, b, post, pool) -> Dict[str, np.ndarray]:
+def evaluate(fn, gt, maps: List[np.ndarray], post, pool) -> Dict[str, np.ndarray]:
+    """``fn`` receives the per-image probability maps of ``maps`` in order."""
+
     def one(i):
-        return score(fn(a[i] / 255.0, b[i] / 255.0), gt[i], post)
+        return score(fn(*[m[i] / 255.0 for m in maps]), gt[i], post)
 
     rows = list(pool.map(one, range(len(gt))))
     return {k: np.array([r[k] for r in rows]) for k in ("iou", "f1")}
@@ -97,21 +103,36 @@ def paired_ci(delta: np.ndarray, n: int = 4000, seed: int = 0) -> Tuple[float, f
     return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 
 
-def fit_router(x: np.ndarray, gain: np.ndarray, l2: float = 1.0) -> Callable[[np.ndarray], np.ndarray]:
-    """Weighted logistic regression: P(expert beats base), samples weighted by |IoU gain|."""
+def fit_router(x: np.ndarray, gains: np.ndarray, l2: float) -> Callable[[np.ndarray], np.ndarray]:
+    """Ridge regression of every expert's IoU gain over the baseline from label-free features.
+
+    ``gains`` is ``[N, K]``; the returned function gives the chosen column per row, ``-1`` for baseline.
+    """
     mu, sd = x.mean(0), x.std(0) + 1e-6
-    z = np.c_[(x - mu) / sd, np.ones(len(x))]
-    y = (gain > 0).astype(float)
-    w = np.abs(gain)
-    w = w / (w.mean() + 1e-9)
-    theta = np.zeros(z.shape[1])
-    reg = np.r_[np.full(z.shape[1] - 1, l2), 0.0]
-    for _ in range(50):  # Newton steps
-        p = 1 / (1 + np.exp(-np.clip(z @ theta, -30, 30)))
-        grad = z.T @ (w * (p - y)) + reg * theta
-        hess = (z * (w * p * (1 - p))[:, None]).T @ z + np.diag(reg + 1e-6)
-        theta -= np.linalg.solve(hess, grad)
-    return lambda q: np.c_[(q - mu) / sd, np.ones(len(q))] @ theta
+
+    def design(q: np.ndarray) -> np.ndarray:
+        z = np.clip((q - mu) / sd, -5, 5)
+        return np.c_[z, z ** 2, np.ones(len(q))]
+
+    z = design(x)
+    reg = np.eye(z.shape[1]) * l2
+    reg[-1, -1] = 0.0
+    theta = np.linalg.solve(z.T @ z + reg, z.T @ gains)
+
+    def choose(q: np.ndarray) -> np.ndarray:
+        pred = design(q) @ theta
+        best = pred.argmax(1)
+        return np.where(pred[np.arange(len(q)), best] > 0, best, -1)
+
+    return choose
+
+
+def routed_metrics(choice: np.ndarray, base: Dict, experts: List[Dict]) -> Dict[str, np.ndarray]:
+    out = {k: base[k].copy() for k in base}
+    for j, m in enumerate(experts):
+        for k in out:
+            out[k][choice == j] = m[k][choice == j]
+    return out
 
 
 def summarise(name, m, base_m, gt, datasets) -> Dict:
@@ -129,60 +150,79 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--probes", required=True)
     ap.add_argument("--baseline", required=True)
-    ap.add_argument("--expert", required=True)
+    ap.add_argument("--expert", nargs="+", required=True)
     ap.add_argument("--report", nargs="*", default=[], help="variants to score on eval (chosen from dev)")
+    ap.add_argument("--router-l2", type=float, default=30.0)
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
     post = MaskPostProcessor(min_area=64, fill_holes=True, max_hole_size=256, morphology="open_close",
                              morph_kernel_size=3, threshold=0.5)
-    names = [args.baseline, args.expert]
-    variants = make_variants(args.baseline, args.expert)
+    names = [args.baseline, *args.expert]
     pool = ThreadPoolExecutor(12)
 
-    gt, ds, probs = load_split(args.probes, "dev", names)
-    a, b = probs[args.baseline], probs[args.expert]
-    base = evaluate(variants[args.baseline], gt, a, b, post, pool)
-    exp = evaluate(variants[args.expert], gt, a, b, post, pool)
-    feats = np.array([pair_features(a[i] / 255.0, b[i] / 255.0) for i in range(len(gt))])
-    router = fit_router(feats, exp["iou"] - base["iou"])
-    results = {"dev": [], "eval": []}
-    for name, fn in variants.items():
-        results["dev"].append(summarise(name, evaluate(fn, gt, a, b, post, pool), base, gt, ds))
+    def load(split):
+        gt, ds, probs = load_split(args.probes, split, names)
+        maps = [probs[n] for n in names]
+        singles = [evaluate(lambda p: p, gt, [m], post, pool) for m in maps]
+        feats = np.array([router_features([m[i] / 255.0 for m in maps]) for i in range(len(gt))])
+        return gt, ds, maps, singles, feats
 
-    # Router: 5-fold cross-fitted on dev so its dev score is not a training score.
-    folds = np.arange(len(gt)) % 5
-    choose = np.zeros(len(gt), dtype=bool)
-    for k in range(5):
-        r = fit_router(feats[folds != k], (exp["iou"] - base["iou"])[folds != k])
-        choose[folds == k] = r(feats[folds == k]) > 0
-    routed = {k: np.where(choose, exp[k], base[k]) for k in base}
-    results["dev"].append(summarise("route_logreg", routed, base, gt, ds))
-    results["dev"].append(summarise(
-        "oracle_route", {k: np.where(exp["iou"] > base["iou"], exp[k], base[k]) for k in base}, base, gt, ds))
+    def router_members():
+        """Every expert alone against the baseline, and all experts together."""
+        members = {f"{e}:route": [j] for j, e in enumerate(args.expert)}
+        if len(args.expert) > 1:
+            members["route_all"] = list(range(len(args.expert)))
+        return members
+
+    def oracle(cols, base, exp):
+        stack = np.stack([base["iou"], *[exp[j]["iou"] for j in cols]], 1)
+        return routed_metrics(stack.argmax(1) - 1, base, [exp[j] for j in cols])
+
+    gt, ds, maps, singles, feats = load("dev")
+    base, exp = singles[0], singles[1:]
+    results = {"dev": [], "eval": []}
+    results["dev"].append(summarise(args.baseline, base, base, gt, ds))
+    for j, e in enumerate(args.expert):
+        results["dev"].append(summarise(e, exp[j], base, gt, ds))
+        for name, fn in pair_variants(e).items():
+            results["dev"].append(summarise(name, evaluate(fn, gt, [maps[0], maps[j + 1]], post, pool), base, gt, ds))
+
+    gains = np.stack([m["iou"] - base["iou"] for m in exp], 1)
+    routers = {}
+    folds = np.random.default_rng(0).permutation(len(gt)) % 10
+    for name, cols in router_members().items():
+        routers[name] = fit_router(feats, gains[:, cols], args.router_l2)
+        # cross-fitted so that the dev score of a router is not its training score
+        choice = np.full(len(gt), -1)
+        for k in range(10):
+            r = fit_router(feats[folds != k], gains[folds != k][:, cols], args.router_l2)
+            choice[folds == k] = r(feats[folds == k])
+        results["dev"].append(summarise(name, routed_metrics(choice, base, [exp[j] for j in cols]), base, gt, ds))
+        results["dev"].append(summarise(name.replace("route", "ORACLE"), oracle(cols, base, exp), base, gt, ds))
 
     results["dev"].sort(key=lambda r: -r["iou"])
     print("== dev ==")
     for r in results["dev"]:
-        print(f"{r['variant']:22s} iou {r['iou']:.4f} f1 {r['f1']:.4f} d {r['delta_iou']:+.4f} "
+        print(f"{r['variant']:32s} iou {r['iou']:.4f} f1 {r['f1']:.4f} d {r['delta_iou']:+.4f} "
               f"[{r['delta_ci95'][0]:+.4f}, {r['delta_ci95'][1]:+.4f}]")
 
     if args.report:
-        gt, ds, probs = load_split(args.probes, "eval", names)
-        a, b = probs[args.baseline], probs[args.expert]
-        base = evaluate(variants[args.baseline], gt, a, b, post, pool)
-        exp = evaluate(variants[args.expert], gt, a, b, post, pool)
+        gt, ds, maps, singles, feats = load("eval")
+        base, exp = singles[0], singles[1:]
         print("== eval ==")
         for name in [args.baseline, *args.report]:
-            if name == "route_logreg":
-                q = np.array([pair_features(a[i] / 255.0, b[i] / 255.0) for i in range(len(gt))])
-                pick = router(q) > 0
-                m = {k: np.where(pick, exp[k], base[k]) for k in base}
+            if name in names:
+                m = singles[names.index(name)]
+            elif name in routers:
+                cols = router_members()[name]
+                m = routed_metrics(routers[name](feats), base, [exp[j] for j in cols])
             else:
-                m = evaluate(variants[name], gt, a, b, post, pool)
+                e = name.split(":")[0]
+                m = evaluate(pair_variants(e)[name], gt, [maps[0], maps[names.index(e)]], post, pool)
             r = summarise(name, m, base, gt, ds)
             results["eval"].append(r)
-            print(f"{r['variant']:22s} iou {r['iou']:.4f} f1 {r['f1']:.4f} d {r['delta_iou']:+.4f} "
+            print(f"{r['variant']:32s} iou {r['iou']:.4f} f1 {r['f1']:.4f} d {r['delta_iou']:+.4f} "
                   f"[{r['delta_ci95'][0]:+.4f}, {r['delta_ci95'][1]:+.4f}]")
             print("   " + "  ".join(f"{k}={v:.3f}" for k, v in r["per_dataset_iou"].items()))
 
