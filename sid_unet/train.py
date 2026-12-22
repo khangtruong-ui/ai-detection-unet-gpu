@@ -810,6 +810,16 @@ def train_single_run(
                     "GAP-SAM frozen VAE bypassed and purged from GPU memory for extreme throughput!"
                 )
 
+    # Warm start (weights only) from a checkpoint/HF repo, e.g. adapt a finished run to new data with a fresh schedule
+    init_from = config.training.get("init_from", None)
+    if init_from and not resume:
+        init_path = str(init_from)
+        if is_hf_repo_id(init_path):
+            init_path = download_hf_checkpoint(init_path)["checkpoint_path"]
+        elif not os.path.exists(init_path):
+            raise FileNotFoundError(f"training.init_from checkpoint not found: '{init_from}'")
+        trainer.init_weights_from_checkpoint(init_path)
+
     # Resume training state if checkpoint found
     if resume:
         trainer.resume_from_checkpoint(resume)

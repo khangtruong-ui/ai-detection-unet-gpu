@@ -42,3 +42,13 @@ colab stop -s sid                            # ALWAYS
 - Colab sessions die on idle/24h limits: rely on HF checkpoint sync (`--push-to-hub`, `--resume-repo`), not VM disk.
 - Shutdown order and the 60 s delay are in AGENTS.md §5; with the CLI, `colab stop -s NAME` replaces the in-VM `runtime.unassign()` trick.
 - Pass untrusted strings via `--env NAME=VALUE`, never interpolated into `!` lines.
+
+## Field notes (L4 session, Dec 2026)
+- `colab new --gpu L4` can answer **HTTP 503** (no capacity) for 10-20 min: loop it (`sleep 60` between tries) in a detached script instead of giving up or downgrading the GPU.
+- `colab ssh` needs `~/.ssh/id_*`; without a key use `colab exec -f script.py`, where the script `subprocess.Popen(..., start_new_session=True)`s the job (pass `--env HF_TOKEN=...` on the `exec` call; the child inherits it) and later `exec` calls read the log. Keep each `exec` short (`--timeout` is *silence* timeout).
+- A fresh L4 VM (Python 3.13, torch 2.14+cu130, 12 vCPU, 52 GB RAM, 23 GB VRAM) installs the repo with `uv pip install --system -e '.[all]'` in ~1 min; `sid-*` entrypoints land in `/usr/local/bin`.
+- `sid-train --override` is **not repeatable** (last flag wins): pass several values after one flag.
+- `sid-train` ignores SIGTERM for minutes; use `kill -9 <pid>`. Never `pkill -f sid-train` from an `exec` (it matches and kills the exec shell). A forgotten probe silently halves eval speed: check `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` before every launch.
+- `sid-cross-eval` skips a (checkpoint, config) pair already in any master report **or in the checkpoint's HF-cache `cross_eval_reports/`**: for sub-sampled probes pass `--force --output-dir <new dir>`.
+- Resuming `--resume-repo hf://repo:checkpoints/checkpoint_best.pt` continues at the stored epoch and *extends* `training.epochs` (epochs=1 from a 3-epoch checkpoint runs two epochs).
+- Local training datasets: `parquet-dataset-loader` resolves splits for a local dir only for **flat, split-prefixed files** (`train-0000x-of-N.parquet`, `validation-...`) at the top level; `data/train/` sub-folders collapse into one split (silent train/val leakage).

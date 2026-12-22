@@ -1702,6 +1702,9 @@ class FOCAL(nn.Module):
         learnable_fusion_scale: bool = False,
         # Clustering-anchored hybrid residual calibration
         cluster_residual_max_scale: float = 2.5,
+        feature_residual_decoder: bool = False,
+        feature_residual_max_scale: float = 3.0,
+        feature_residual_dim: int = 64,
         cluster_refiner_dim: int = 64,
         cluster_refiner_l2_weight: float = 0.0,
         detach_refiner_feats: bool = True,
@@ -1818,6 +1821,9 @@ class FOCAL(nn.Module):
             )
         self.learnable_fusion_scale = bool(learnable_fusion_scale)
         self.cluster_residual_max_scale = max(0.0, float(cluster_residual_max_scale))
+        self.feature_residual_decoder = bool(feature_residual_decoder)
+        self.feature_residual_max_scale = max(0.0, float(feature_residual_max_scale))
+        self.feature_residual_dim = max(32, int(feature_residual_dim))
         self.cluster_residual_scale_gain = max(0.0, float(cluster_residual_scale_gain))
         self.cluster_refiner_dim = max(32, int(cluster_refiner_dim))
         self.cluster_refiner_l2_weight = max(0.0, float(cluster_refiner_l2_weight))
@@ -2051,6 +2057,17 @@ class FOCAL(nn.Module):
                 )
         else:
             self.cluster_refiner = None
+
+        # Optional zero-initialized *feature* decoder residual (FOCAL v5): a supervised per-pixel logit correction read
+        # directly from the (detached) fused forensic features, complementing the content-agnostic image-relative refiner.
+        if self.finetune_mode == "hybrid" and self.feature_residual_decoder:
+            self.feature_residual: Optional[nn.Module] = ClusterResidualRefiner(
+                in_dim=in_dim,
+                num_upsample_stages=num_upsample_stages,
+                mid_dim=self.feature_residual_dim,
+            )
+        else:
+            self.feature_residual = None
 
         self.branch_logit_weights: Optional[nn.Parameter] = (
             nn.Parameter(torch.zeros(2))
@@ -2912,6 +2929,8 @@ class FOCAL(nn.Module):
             exempt_prefixes.append("feature_adapter.")
         if self.cluster_refiner is not None:
             exempt_prefixes.append("cluster_refiner.")
+        if getattr(self, "feature_residual", None) is not None:
+            exempt_prefixes.append("feature_residual.")
         if self.branch_logit_weights is not None:
             exempt_prefixes.append("branch_logit_weights")
         if self.tap_logit_weights is not None:
@@ -4586,6 +4605,9 @@ class FOCAL(nn.Module):
                     mask_logits = base_logits.to(dtype=delta.dtype) + delta
             else:
                 mask_logits = base_logits.to(dtype=feats.dtype)
+            if getattr(self, "feature_residual", None) is not None:
+                fr_raw = self.feature_residual(feats.detach(), cluster_logits.detach(), orig_h, orig_w)
+                mask_logits = mask_logits + (self.feature_residual_max_scale * torch.tanh(fr_raw)).to(dtype=mask_logits.dtype)
             logits_full = mask_logits
             pred_mask = torch.sigmoid(mask_logits)
             skip_mask_loss = False
