@@ -153,6 +153,10 @@ def main() -> None:
     ap.add_argument("--expert", nargs="+", required=True)
     ap.add_argument("--report", nargs="*", default=[], help="variants to score on eval (chosen from dev)")
     ap.add_argument("--router-l2", type=float, default=30.0)
+    ap.add_argument(
+        "--fit-probes", default=None,
+        help="probe dir of non-benchmark images (build_source_val.py); adds 'srcroute' routers fit only there",
+    )
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
@@ -179,6 +183,17 @@ def main() -> None:
         stack = np.stack([base["iou"], *[exp[j]["iou"] for j in cols]], 1)
         return routed_metrics(stack.argmax(1) - 1, base, [exp[j] for j in cols])
 
+    source_routers = {}
+    if args.fit_probes:
+        g, _, probs = load_split(args.fit_probes, "eval", names)
+        maps_s = [probs[n] for n in names]
+        singles_s = [evaluate(lambda p: p, g, [m], post, pool) for m in maps_s]
+        x = np.array([router_features([m[i] / 255.0 for m in maps_s]) for i in range(len(g))])
+        # feature layout depends on which experts are present, so subset routers reuse the full layout
+        y = np.stack([m["iou"] - singles_s[0]["iou"] for m in singles_s[1:]], 1)
+        for name, cols in router_members().items():
+            source_routers[name.replace("route", "srcroute")] = (fit_router(x, y[:, cols], args.router_l2), cols)
+
     gt, ds, maps, singles, feats = load("dev")
     base, exp = singles[0], singles[1:]
     results = {"dev": [], "eval": []}
@@ -201,6 +216,10 @@ def main() -> None:
         results["dev"].append(summarise(name, routed_metrics(choice, base, [exp[j] for j in cols]), base, gt, ds))
         results["dev"].append(summarise(name.replace("route", "ORACLE"), oracle(cols, base, exp), base, gt, ds))
 
+    for name, (router, cols) in source_routers.items():
+        m = routed_metrics(router(feats), base, [exp[j] for j in cols])
+        results["dev"].append(summarise(name, m, base, gt, ds))
+
     results["dev"].sort(key=lambda r: -r["iou"])
     print("== dev ==")
     for r in results["dev"]:
@@ -214,6 +233,9 @@ def main() -> None:
         for name in [args.baseline, *args.report]:
             if name in names:
                 m = singles[names.index(name)]
+            elif name in source_routers:
+                router, cols = source_routers[name]
+                m = routed_metrics(router(feats), base, [exp[j] for j in cols])
             elif name in routers:
                 cols = router_members()[name]
                 m = routed_metrics(routers[name](feats), base, [exp[j] for j in cols])
