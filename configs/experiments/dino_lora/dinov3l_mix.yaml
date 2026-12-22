@@ -1,0 +1,53 @@
+# Generative-edit specialist: frozen DINOv3 ViT-L + LoRA + multi-layer decoder (scripts/train_specialist.py).
+# Meant to be routed/fused with FOCAL v5, not to replace it.
+project:
+  name: "dinov3l_lora_mix"
+  seed: 42
+  device: "auto"
+
+data:
+  image_size: [512, 512]
+  batch_size: 12
+  num_workers: 11
+  # drop training images this close (64-bit dHash) to any benchmark image. CASIA-v2.0 train overlaps the
+  # benchmark's CASIA_V2 test images (scripts/audit_casia_overlap.py), so it gets a much wider margin.
+  dedup_hamming: 2
+  # weight = sampling probability; shards = how many evenly spaced shards to download
+  # key_prefix restricts OpenSDID+ to its partially edited shards (the only ones with masks)
+  sources:
+    - {name: opensdi_sd15, repo: "nebula/OpenSDI_train",   pattern: "data/sd15-*",  shards: 8,  weight: 0.14}
+    - {name: opensdi_flux, repo: "nebula/OpenSDIDplus",    pattern: "data/flux-*",  key_prefix: "partial/flux/fake", shards: 8,  weight: 0.14}
+    - {name: opensdi_sdxl, repo: "nebula/OpenSDIDplus",    pattern: "data/sdxl-*",  key_prefix: "partial/sdxl/fake", shards: 6,  weight: 0.10}
+    - {name: opensdi_sd3,  repo: "nebula/OpenSDIDplus",    pattern: "data/sd3-*",  key_prefix: "partial/sd3/fake",  shards: 5,  weight: 0.07}
+    - {name: opensdi_sd2,  repo: "nebula/OpenSDIDplus",    pattern: "data/sd2-*",  key_prefix: "partial/sd2/fake",  shards: 5,  weight: 0.07}
+    - {name: deal300k,     repo: "FlyHorseJ/DEAL-300K",    pattern: "train-*.parquet", shards: 10, weight: 0.14}
+    - {name: sid_set,      repo: "saberzl/SID_Set",        pattern: "data/train-*", shards: 8,  weight: 0.12, keep_synthetic: 0.03, keep_real: 0.2}
+    - {name: casia2,       repo: "KhangTruong/MVSS-train-set", pattern: "data/train-casia-v2.0-*", shards: 99, weight: 0.12, dedup_hamming: 10}
+    - {name: defacto,      repo: "KhangTruong/MVSS-train-set", pattern: "data/train-defacto-84k-*", shards: 10, weight: 0.10}
+
+model:
+  name: "dino_lora"
+  backbone_name: "vit_large_patch16_dinov3.lvd1689m"
+  lora_r: 16
+  lora_alpha: 16.0
+  decoder_dim: 256
+  noise_branch: false
+  pretrained: true
+  aux_classifier: false
+  num_classes: 2
+  in_channels: 3
+  out_channels: 1
+
+loss:
+  mask_loss_type: "combined"
+  bce_weight: 1.0
+  dice_weight: 1.0
+  pos_weight: 1.5
+
+training:
+  learning_rate: 0.0003        # decoder
+  lora_learning_rate: 0.0001
+  weight_decay: 0.05
+  gradient_accumulation_steps: 1
+  gradient_checkpointing: false
+  ema_decay: 0.998
