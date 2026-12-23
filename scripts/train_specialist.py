@@ -221,12 +221,14 @@ class MixStream(IterableDataset):
         while True:
             rng.shuffle(files)
             for path in files:
-                pf = pq.ParquetFile(path)
+                # stream each row group page by page: image row groups run to hundreds of MB and every
+                # worker holds one per source
+                pf = pq.ParquetFile(path, buffer_size=1 << 20, pre_buffer=False)
                 cols = [c for c in ("image", "mask", "label") if c in pf.schema_arrow.names]
                 groups = list(range(pf.num_row_groups))
                 rng.shuffle(groups)
                 for g in groups:
-                    for batch in pf.iter_batches(batch_size=64, row_groups=[g], columns=cols):
+                    for batch in pf.iter_batches(batch_size=16, row_groups=[g], columns=cols):
                         rows = batch.to_pylist()
                         rng.shuffle(rows)
                         yield from rows
