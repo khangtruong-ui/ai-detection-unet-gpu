@@ -364,6 +364,7 @@ def main() -> None:
     ap.add_argument("--hf-repo", default=None)
     ap.add_argument("--hf-subdir", default="run")
     ap.add_argument("--override", nargs="*", default=[])
+    ap.add_argument("--source-val", type=int, default=48, help="held-out images per training source")
     ap.add_argument("--fetch-only", action="store_true", help="download the sources and hash the benchmark, then stop")
     args = ap.parse_args()
 
@@ -381,7 +382,7 @@ def main() -> None:
     print(f"benchmark hashes: {len(bench)}", flush=True)
     if args.fetch_only:
         return
-    val = source_validation(sources, size, per_source=48)
+    val = source_validation(sources, size, per_source=args.source_val)
     dev_x, dev_y, dev_names = benchmark_dev_set(args.benchmark_dir, size)
     dev_pos = dev_y.flatten(1).any(1).numpy()
 
