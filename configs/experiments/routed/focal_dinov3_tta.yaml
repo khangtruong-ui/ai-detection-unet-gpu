@@ -17,7 +17,7 @@ model:
   expert_flip_tta: true
   # "confidence": no parameters, no benchmark labels.
   # "linear": fitted on 520 labelled benchmark dev images that are disjoint from the evaluated ones;
-  #           (the fitted router_focal_dinov3.json belongs to the specialist without TTA)
+  #           the fitted router_focal_dinov3.json belongs to the specialist without TTA, so fit a new one
   rule: "confidence"
   router_path: null
   aux_classifier: false
