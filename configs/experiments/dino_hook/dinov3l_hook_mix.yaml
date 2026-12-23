@@ -24,8 +24,8 @@ data:
     - {name: defacto,      repo: "KhangTruong/MVSS-train-set", pattern: "data/train-defacto-84k-*", shards: 20, weight: 0.10}
     # inpainting collections with the same generators as the benchmark's COCO_Inpaint and IMD2020 sets:
     # those two sub-datasets are in-domain for this model
-    - {name: coco_inpaint, repo: "KhangTruong/COCO-inpainted", pattern: "data/train-*", shards: 14, weight: 0.08}
-    - {name: imd2020,      repo: "KhangTruong/IMD2020",        pattern: "data/train-*", shards: 20, weight: 0.08}
+    - {name: coco_inpaint, repo: "KhangTruong/COCO-inpainted", pattern: "data/train-*", shards: 14, weight: 0.08, dedup_hamming: 8}
+    - {name: imd2020,      repo: "KhangTruong/IMD2020",        pattern: "data/train-*", shards: 20, weight: 0.08, dedup_hamming: 8}
 
 model:
   name: "dino_hook"

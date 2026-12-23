@@ -38,6 +38,7 @@ import torch.nn.functional as F
 from PIL import Image, ImageEnhance, ImageFile, ImageFilter
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
+from sid_unet.dataset.mask_utils import pad_mask_like_image
 from sid_unet.models.unet import build_model
 from sid_unet.utils.config import load_config
 
@@ -62,16 +63,25 @@ def _open(value) -> Image.Image | None:
 
 def benchmark_hashes(bench_dir: str) -> np.ndarray:
     """Difference hashes of every benchmark image (cached next to the data)."""
-    cache = os.path.join(bench_dir, "_dhash.npy")
+    cache = os.path.join(bench_dir, "_dhash_v2.npy")
     if os.path.exists(cache):
         return np.load(cache)
     from concurrent.futures import ThreadPoolExecutor
 
+    def hashes(row: Dict) -> List[int]:
+        # a mirror-padded picture is also hashed without its padding, as a training copy would have it
+        image, mask = _open(row["image"]), _open(row.get("mask"))
+        out = [dhash(image)]
+        if mask is not None and mask.size != image.size and pad_mask_like_image(image, mask) is not mask:
+            out.append(dhash(image.crop((0, 0, *mask.size))))
+        return out
+
     out: List[int] = []
     with ThreadPoolExecutor(12) as pool:
         for path in sorted(glob.glob(f"{bench_dir}/*.parquet")):
-            for batch in pq.ParquetFile(path).iter_batches(batch_size=64, columns=["image"]):
-                out.extend(pool.map(lambda v: dhash(_open(v)), batch.column("image").to_pylist()))
+            for batch in pq.ParquetFile(path).iter_batches(batch_size=64, columns=["image", "mask"]):
+                for found in pool.map(hashes, batch.to_pylist()):
+                    out.extend(found)
     arr = np.array(out, dtype=np.uint64)
     np.save(cache, arr)
     return arr
@@ -154,7 +164,7 @@ def row_to_pair(row: Dict, src: Dict, rng: random.Random):
     image = image.convert("RGB")
     if mask is None:
         return image, Image.new("L", image.size, 0)
-    mask = mask.convert("L")
+    mask = pad_mask_like_image(image, mask).convert("L")
     if mask.size != image.size:
         mask = mask.resize(image.size, Image.NEAREST)
     return image, mask.point(lambda p: 255 if p >= 128 else 0)

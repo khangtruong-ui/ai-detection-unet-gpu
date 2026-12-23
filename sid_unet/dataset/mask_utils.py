@@ -176,6 +176,36 @@ def is_mask_provided(mask_input: Any) -> bool:
     return True
 
 
+def pad_mask_like_image(image: Image.Image, mask_input: Any) -> Any:
+    """Undo a mask/image mismatch caused by mirror-padding the image (e.g. up to a multiple of 8).
+
+    Some inpainting pipelines write images reflect-padded on the right / bottom while the mask keeps the
+    original size (62.5 % of ``COCO_Inpaint`` in the MVSS-v1 protocol split). Stretching the mask to the
+    image then misaligns it. When the image is larger by less than 8 px **and** its extra strip really is
+    the mirror of the neighbouring pixels, the mask is mirror-padded the same way; otherwise
+    ``mask_input`` is returned unchanged.
+    """
+    mask = mask_input
+    if isinstance(mask, dict):
+        mask = mask.get("bytes") or mask.get("path")
+    if isinstance(mask, (bytes, bytearray)):
+        mask = Image.open(io.BytesIO(mask))
+    elif isinstance(mask, str):
+        mask = Image.open(mask)
+    if not isinstance(mask, Image.Image) or not isinstance(image, Image.Image):
+        return mask_input
+    dw, dh = image.width - mask.width, image.height - mask.height
+    if not (0 <= dw < 8 and 0 <= dh < 8 and (dw or dh)) or min(mask.size) < 8:
+        return mask_input
+    pixels = np.asarray(image.convert("RGB"), dtype=np.float32)
+    width, height = mask.size
+    if dw and np.abs(pixels[:, width:] - pixels[:, width - dw:width][:, ::-1]).mean() > 2.0:
+        return mask_input
+    if dh and np.abs(pixels[height:] - pixels[height - dh:height][::-1]).mean() > 2.0:
+        return mask_input
+    return Image.fromarray(np.pad(np.asarray(mask.convert("L")), ((0, dh), (0, dw)), mode="symmetric"))
+
+
 def process_sample_mask(
     mask_input: Optional[Union[Image.Image, np.ndarray, torch.Tensor, Dict[str, Any], bytes, bytearray, io.BytesIO]],
     label: Optional[int] = None,

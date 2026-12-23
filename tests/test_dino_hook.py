@@ -178,3 +178,23 @@ def test_lora_warm_start_reproduces_the_source_backbone():
     x = torch.randn(1, 3, 64, 64)
     with torch.no_grad():
         assert torch.allclose(target.backbone.forward_features(x), source.backbone.forward_features(x), atol=1e-5)
+
+
+def test_mask_follows_a_mirror_padded_image():
+    import numpy as np
+    from PIL import Image
+
+    from sid_unet.dataset.mask_utils import pad_mask_like_image
+
+    rng = np.random.default_rng(0)
+    original = rng.integers(0, 255, (41, 30, 3), dtype=np.uint8)
+    mask = np.zeros((41, 30), dtype=np.uint8)
+    mask[35:, 25:] = 255
+    padded = Image.fromarray(np.pad(original, ((0, 7), (0, 2), (0, 0)), mode="symmetric"))
+    fixed = np.asarray(pad_mask_like_image(padded, Image.fromarray(mask)))
+    assert np.array_equal(fixed, np.pad(mask, ((0, 7), (0, 2)), mode="symmetric"))
+
+    # a mismatch that is not mirror padding (e.g. a resized picture) is left to the loader's resize
+    resized = Image.fromarray(rng.integers(0, 255, (48, 32, 3), dtype=np.uint8))
+    source = Image.fromarray(mask)
+    assert pad_mask_like_image(resized, source) is source
