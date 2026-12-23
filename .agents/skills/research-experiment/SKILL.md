@@ -49,7 +49,7 @@ Before launching long runs, inspect the target baseline (config, checkpoint, pap
     --hf-repo KhangTruong/<experiment-name> \
     --push-to-hub
   ```
-  `sid-train` automatically creates the model repo if missing (`exist_ok=True`), pushes checkpoints during training, and can auto-resume from existing checkpoints (or explicitly via `--resume-repo hf://KhangTruong/<experiment-name>:checkpoint_latest.pt`).
+  `sid-train` automatically creates the model repo if missing (`exist_ok=True`), pushes checkpoints during training, and can auto-resume from existing checkpoints (or explicitly via `--resume-repo hf://KhangTruong/<experiment-name>:checkpoints/checkpoint_latest.pt`).
 - **Manual push / pull with `sid-push` & `sid-pull`**:
   ```bash
   # Push best/latest checkpoints from a completed run (creates repo if missing)
@@ -73,7 +73,7 @@ sid-cross-eval \
 ```
 
 - For direct evaluation of pretrained experts without `--checkpoint`, pass `--model-configs <config_or_dir>`.
-- If evaluating on dual-GPU Kaggle instances, confirm `--data-parallel` is active (or pass `--data-parallel` explicitly when Kaggle env vars are absent over SSH).
+- On multi-GPU instances `sid-cross-eval` uses DataParallel by default; pass `--data-parallel` to override a config that sets `project.data_parallel: false`.
 
 ## 5. Reporting Results in the PR
 

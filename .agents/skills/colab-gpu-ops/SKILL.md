@@ -24,8 +24,7 @@ Verify: `colab sessions` or `colab whoami`. Switch account: `colab logout`.
 ```bash
 colab usage                                  # compute units + burn rate: CHECK FIRST
 colab new -s sid --gpu T4                    # T4|L4|G4|A100|H100 ; unknown value silently becomes A100 !
-colab exec -s sid -f setup.py                # or: echo '!pip install -e .' | colab exec -s sid
-colab install -s sid -r requirements.txt     # uv-based install on the VM
+colab exec -s sid -f vm_setup.py             # your script: clone the repo, then uv pip install --system -e '.[all]'
 colab ssh -s sid -- 'nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv'  # GPU health
 colab exec -s sid -f train_wrapper.py        # launches sid-train --hf-repo KhangTruong/<exp> --push-to-hub
 colab log -s sid -n 30                       # what happened
@@ -33,7 +32,7 @@ colab download -s sid /content/out/checkpoint_best.pt /tmp/ckpt.pt   # small fil
 colab stop -s sid                            # ALWAYS
 ```
 - One-shot job: `colab run --gpu T4 job.py` (new+exec+stop; script stdout on stdout, `[colab]` chatter on stderr).
-- Long training: run it detached on the VM (`subprocess.Popen(..., start_new_session=True)` + log file), poll with `colab ssh -s sid -- tail -n 20 /content/train.log`. Kernel state persists between `exec` calls.
+- Long training: run it as a **blocking** cell (`subprocess.run(...)` in a locally backgrounded `colab exec --timeout <job length>`), because a detached job leaves the kernel IDLE and the runtime can be reclaimed. Write a log file and poll it with `colab ssh -s sid -- tail -n 20 /content/train.log` or `colab download`. Kernel state persists between `exec` calls.
 - Isolate parallel agents with `colab --config /tmp/agent.json ...`.
 
 ## Don'ts
@@ -45,7 +44,7 @@ colab stop -s sid                            # ALWAYS
 
 ## Field notes (L4 session, Dec 2026)
 - `colab new --gpu L4` can answer **HTTP 503** (no capacity) for 10-20 min: loop it (`sleep 60` between tries) in a detached script instead of giving up or downgrading the GPU. Full waiting procedure: `gpu-capacity-wait`.
-- `colab ssh` needs `~/.ssh/id_*`; without a key use `colab exec -f script.py`, where the script `subprocess.Popen(..., start_new_session=True)`s the job (pass `--env HF_TOKEN=...` on the `exec` call; the child inherits it) and later `exec` calls read the log. Keep each `exec` short (`--timeout` is *silence* timeout).
+- `colab ssh` needs `~/.ssh/id_*`; without a key use `colab exec -f script.py` (pass `--env HF_TOKEN=...` on that call; the job inherits it) and read the log with `colab download`. `--timeout` is a *silence* timeout.
 - A fresh L4 VM (Python 3.13, torch 2.14+cu130, 12 vCPU, 52 GB RAM, 23 GB VRAM) installs the repo with `uv pip install --system -e '.[all]'` in ~1 min; `sid-*` entrypoints land in `/usr/local/bin`.
 - `sid-train --override` is **not repeatable** (last flag wins): pass several values after one flag.
 - `sid-train` ignores SIGTERM for minutes; use `kill -9 <pid>`. Never `pkill -f sid-train` from an `exec` (it matches and kills the exec shell). A forgotten probe silently halves eval speed: check `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` before every launch.
@@ -54,7 +53,7 @@ colab stop -s sid                            # ALWAYS
 - Local training datasets: `parquet-dataset-loader` resolves splits for a local dir only for **flat, split-prefixed files** (`train-0000x-of-N.parquet`, `validation-...`) at the top level; `data/train/` sub-folders collapse into one split (silent train/val leakage).
 
 ## Field notes (L4 specialist + routing session, Dec 2026)
-- `colab exec` sometimes **hangs before the code reaches the kernel** (kernel stays IDLE, local process never returns). Wrap every call: print a marker first, run under `timeout 90`, retry if the marker is missing. Keep remote commands short and start long work with `nohup ... &`.
+- `colab exec` sometimes **hangs before the code reaches the kernel** (kernel stays IDLE, local process never returns). Wrap every short call: print a marker first, run under `timeout 90`, retry if the marker is missing. The long training call is the exception: no `timeout 90`, and confirm the job never started before retrying it.
 - A second `colab new` while one GPU session is active answered "Allocation refused (precondition failed)" for both L4 and T4: plan for one VM and queue work on it.
 - Random-access reads of a Hub parquet dataset from many threads **thrash the row-group cache** (17 GB pulled for a 6.6 GB set, GPU at 0 %). `snapshot_download` once, move the shards to a flat directory (`cross_test-*.parquet`) and point `data.dataset_name` at it (`scripts/probe_cache.py --data-dir`).
 - A killed job can leave a truncated `.npz`/`.pt` that "skip if exists" logic treats as done: write to a temp name and `os.replace`.

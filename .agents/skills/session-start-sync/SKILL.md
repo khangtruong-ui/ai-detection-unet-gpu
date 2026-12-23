@@ -15,7 +15,7 @@ description: >-
 ```
 What it does, in order:
 1. Fetches `origin`. If local `main` is behind `origin/main` (and not diverged) it **pulls (ff-only) and switches to `main`**.
-2. If an **open PR** authored by the user exists, it **checks out that PR's branch** (`gh pr checkout`) and fast-forwards it. With several open PRs it lists them: ask the user which to continue. With none, you stay on `main`; create a `feat|fix|research|docs/...` branch before committing (never commit to `main`).
+2. If an **open PR** authored by the user exists, it **checks out that PR's branch** (`gh pr checkout`) and fast-forwards it. With several open PRs it lists them: ask the user which to continue. With none, you stay on the current branch (the script switches to `main` only when local `main` was behind); check which branch you are on and create a `feat|fix|research|docs/...` branch before committing (never commit to `main`).
 3. Verifies `.claude/skills -> ../.agents/skills` and restores the symlink if missing.
 
 It refuses to switch/pull when the tree has uncommitted changes (reports instead). Resolve that first (commit or stash), then rerun.
