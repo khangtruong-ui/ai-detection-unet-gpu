@@ -28,7 +28,7 @@ soon as the VM exists (an allocated idle VM burns compute units):
 deadline=$(( $(date +%s) + 3600 ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
   if out=$(colab new -s sid --gpu L4 2>&1); then
-    colab exec -s sid --env HF_TOKEN="$HF_TOKEN" -f launch.py && exit 0
+    colab exec -s sid --env HF_TOKEN="$HF_TOKEN" --timeout "${JOB_TIMEOUT:?set to the job length in seconds}" -f launch.py && exit 0
     colab stop -s sid; exit 1                      # launch failed: release the VM
   fi
   echo "$(date) $out"
@@ -40,7 +40,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
 done
 exit 4                                             # still full: report, or try another GPU type
 ```
-`launch.py` must start the job detached on the VM and return (see `colab-gpu-ops`).
+`launch.py` must run the job in a blocking cell and return only when it ends (see "Long training" in `colab-gpu-ops`).
 
 **Kaggle**: a pushed kernel may sit in `queued`. Poll `kaggle kernels status <user>/<slug>` every
 few minutes. **Do not push again while it is queued** (each push is another run). Read the output

@@ -19,8 +19,8 @@ In cloud sessions use env `HF_TOKEN` instead. Check: `hf auth whoami`. Never ech
 ```bash
 hf repos create KhangTruong/<exp> --repo-type model [--private]
 hf repos list                                         # your repos with storage info
-hf upload KhangTruong/<exp> ./out/checkpoint_best.pt checkpoint_best.pt --commit-message "..."
-hf download KhangTruong/<exp> checkpoint_best.pt --local-dir /tmp/ck       # or --include '*.pt'
+hf upload KhangTruong/<exp> ./out/checkpoint_best.pt checkpoints/checkpoint_best.pt --commit-message "..."
+hf download KhangTruong/<exp> checkpoints/checkpoint_best.pt --local-dir /tmp/ck       # or --include '*.pt'
 hf download <dataset> --repo-type dataset --include 'train-0000*.parquet' --local-dir /tmp/ds
 hf models ls --search <term> --limit 10     hf datasets ls --search <term> --limit 10
 hf billing credits info                     # credits / quota

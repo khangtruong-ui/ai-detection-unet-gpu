@@ -56,7 +56,7 @@ If GPU utilization oscillates sharply between **100% and 0%** (or stays low betw
    - Batch scalar reductions (`torch.stack(...).detach().cpu().tolist()`) and transfer once per step or logging interval.
 4. **Multi-GPU Imbalance (Dual-T4 Kaggle)**:
    - If GPU 0 is at 100% while GPU 1 sits at 0% / 0 MiB VRAM:
-     - For `sid-cross-eval`, ensure `--data-parallel` is enabled (automatic on detected Kaggle environments, or pass `--data-parallel` / `--device-ids 0 1` explicitly if Kaggle env vars are missing over SSH).
+     - For `sid-cross-eval`, DataParallel is on by default with more than one GPU and device `auto`/`cuda`, on Kaggle or not. If GPU 1 is idle, check the config for `project.data_parallel: false`, or pass `--data-parallel` / `--device-ids 0 1`.
      - For `sid-train`, confirm DDP launched across all ranks.
 5. **Under-Sized Batch Size**:
    - Small batch sizes under-utilize tensor cores. Use larger batches or `batch_size: -1` (GPU-saturating auto batch size for inference/eval where supported; see `docs/auto_batch_size_inference.md`).
