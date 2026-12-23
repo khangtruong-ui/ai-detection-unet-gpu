@@ -133,6 +133,20 @@ evaluation images:
 A small gain (+0.004 on the default rule) for one extra specialist pass per image.
 Config: `configs/experiments/routed/focal_dinov3_tta.yaml`.
 
+**Official run** (`sid-cross-eval`, that config, T4): IoU **0.6932** (95 % CI 0.6781–0.7084), F1 0.7634, AUROC 0.9454,
+pixel accuracy 0.9361, 1,660 images; offline 0.6933. PR #44's official run without TTA, on the old ground truth,
+was 0.6884. Reports: `evaluation/end_to_end/` of `KhangTruong/dino-hook-localizer`.
+
+| Sub-dataset | IoU | Sub-dataset | IoU |
+|---|---:|---|---:|
+| CASIA_V1 | 0.867 | IMD2020 | 0.544 |
+| CASIA_V2 | 0.902 | IMD2020_RealLife | 0.630 |
+| COCO_Inpaint | 0.415 | NIST16 | 0.678 |
+| CocoGlide | 0.833 | OpenSDID_Flux.1 | 0.714 |
+| Columbia_Gray | 0.954 | OpenSDID_SD1.5 | 0.709 |
+| Coverage | 0.683 | OpenSDID_SDXL | 0.669 |
+| HiFi_IFDL | 0.318 | SAGI-D | 0.788 |
+
 ## 6. Reproduction
 
 ```bash
