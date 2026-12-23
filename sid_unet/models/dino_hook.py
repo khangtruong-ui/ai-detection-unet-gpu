@@ -283,6 +283,34 @@ class DinoHookLocalizer(nn.Module):
     def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
         return super().load_state_dict(convert_peft_keys(state_dict), strict=strict, assign=assign)
 
+    def load_lora(self, state_dict: Dict[str, torch.Tensor], scaling: float) -> int:
+        """Warm-start the LoRA from a lower-or-equal-rank LoRA of the same backbone, e.g. ``dino_lora``.
+
+        ``scaling`` is the source's ``alpha / r``. The source factors fill the first ranks (``B`` rescaled to
+        this model's ``alpha / r``) and the other ranks keep ``B = 0``, so the adapted ViT computes exactly
+        what the source's did. Returns the number of blocks loaded.
+        """
+        source = convert_peft_keys(state_dict)
+        loaded = 0
+        with torch.no_grad():
+            for index, block in enumerate(self.backbone.blocks):
+                prefix = f"backbone.blocks.{index}.attn.qkv.parametrizations.weight.0."
+                if prefix + "lora_A" not in source:
+                    continue
+                lora = block.attn.qkv.parametrizations.weight[0]
+                a, b = source[prefix + "lora_A"], source[prefix + "lora_B"]
+                rank = a.shape[0]
+                if rank > lora.lora_A.shape[0] or a.shape[1] != lora.lora_A.shape[1]:
+                    raise ValueError(f"LoRA of rank {rank} and width {a.shape[1]} does not fit into "
+                                     f"{tuple(lora.lora_A.shape)}")
+                lora.lora_A[:rank] = a
+                lora.lora_B.zero_()
+                lora.lora_B[:, :rank] = b * (scaling / lora.scaling)
+                loaded += 1
+        if not loaded:
+            raise ValueError("no LoRA weights of this backbone found in the source checkpoint")
+        return loaded
+
     def load_original_checkpoint(self, path: str) -> dict:
         """Load a ``best_model.ckpt`` / ``last.ckpt`` of the original training script.
 

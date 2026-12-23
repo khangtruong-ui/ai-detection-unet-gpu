@@ -291,11 +291,17 @@ def benchmark_dev_set(bench_dir: str, size: int):
 
 # --------------------------------------------------------------------------- training
 
+def amp_dtype() -> torch.dtype:
+    """bf16 where the GPU computes it natively, else fp16 (with loss scaling): a T4 has no bf16."""
+    native = torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8
+    return torch.bfloat16 if native else torch.float16
+
+
 @torch.inference_mode()
 def mean_iou(model, x: torch.Tensor, y: torch.Tensor, device, batch: int = 16) -> np.ndarray:
     out = []
     for i in range(0, len(x), batch):
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        with torch.autocast("cuda", dtype=amp_dtype(), enabled=device.type == "cuda"):
             logits = model(x[i:i + batch].to(device))
         pred = logits.float() > 0
         gt = y[i:i + batch].to(device) > 0.5
@@ -343,6 +349,8 @@ def main() -> None:
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--init-from", default=None, help="checkpoint to warm-start the weights from")
     ap.add_argument("--resume", default=None, help="train_state.pt of an interrupted run of the same config")
+    ap.add_argument("--lora-from", default=None,
+                    help="checkpoint (path or hf://repo:file) of a model on the same backbone to take the LoRA from")
     ap.add_argument("--hf-repo", default=None)
     ap.add_argument("--hf-subdir", default="run")
     ap.add_argument("--override", nargs="*", default=[])
@@ -373,16 +381,31 @@ def main() -> None:
         state = torch.load(args.init_from, map_location="cpu", weights_only=False)["model_state_dict"]
         missing, unexpected = model.load_state_dict(state, strict=False)
         print(f"warm start: missing={len(missing)} unexpected={len(unexpected)}", flush=True)
+    if args.lora_from:
+        path = args.lora_from
+        if path.startswith("hf://"):
+            from huggingface_hub import hf_hub_download
+
+            path = hf_hub_download(*path[5:].split(":", 1))
+        source = torch.load(path, map_location="cpu", weights_only=False)
+        src_model = source["config"]["model"]
+        scaling = float(src_model.get("lora_alpha", 16.0)) / int(src_model.get("lora_r", 16))
+        print(f"LoRA warm start: {model.load_lora(source['model_state_dict'], scaling)} blocks", flush=True)
+    if train.get("freeze_lora", False):
+        for n, p in model.named_parameters():
+            if n.endswith(("lora_A", "lora_B")):
+                p.requires_grad = False
     named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     lora = [p for n, p in named if n.endswith(("lora_A", "lora_B"))]
     head = [p for n, p in named if not n.endswith(("lora_A", "lora_B"))]
     print(f"trainable: lora {sum(p.numel() for p in lora) / 1e6:.2f}M head {sum(p.numel() for p in head) / 1e6:.2f}M",
           flush=True)
     lr_head, lr_lora = float(train.learning_rate), float(train.get("lora_learning_rate", train.learning_rate))
-    opt = torch.optim.AdamW(
-        [{"params": lora, "lr": lr_lora}, {"params": head, "lr": lr_head}],
-        weight_decay=float(train.weight_decay), fused=device.type == "cuda",
-    )
+    groups = [{"params": p, "lr": lr} for p, lr in ((lora, lr_lora), (head, lr_head)) if p]
+    opt = torch.optim.AdamW(groups, weight_decay=float(train.weight_decay), fused=device.type == "cuda")
+    dtype = amp_dtype()
+    scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda" and dtype == torch.float16,
+                                  init_scale=2.0 ** 12)
     warmup = min(500, args.steps // 10)
 
     def schedule(step: int) -> float:
@@ -415,6 +438,8 @@ def main() -> None:
         model.load_state_dict(saved["model_state_dict"])
         opt.load_state_dict(saved["optimizer"])
         sched.load_state_dict(saved["scheduler"])
+        if scaler.is_enabled() and saved.get("scaler"):
+            scaler.load_state_dict(saved["scaler"])
         ema = [e.to(device) for e in saved["ema"]]
         best, history, start = saved["best"], saved["history"], saved["step"]
         print(f"resumed at step {start} (best dev iou {best:.4f})", flush=True)
@@ -442,13 +467,15 @@ def main() -> None:
         for _ in range(accum):
             x, y = next(stream)
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            with torch.autocast("cuda", dtype=dtype, enabled=device.type == "cuda"):
                 logits = model(x)
             loss = loss_fn(logits, y, **loss_args) / accum
-            loss.backward()
+            scaler.scale(loss).backward()
             running += loss.detach()
+        scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(lora + head, clip)
-        opt.step()
+        scaler.step(opt)
+        scaler.update()
         opt.zero_grad(set_to_none=True)
         sched.step()
         with torch.no_grad():
@@ -493,7 +520,7 @@ def main() -> None:
             # everything needed to continue after a reclaimed runtime (raw weights, not the EMA)
             resume_path = os.path.join(args.out, "train_state.pt")
             torch.save({"model_state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
-                        "optimizer": opt.state_dict(), "scheduler": sched.state_dict(),
+                        "optimizer": opt.state_dict(), "scheduler": sched.state_dict(), "scaler": scaler.state_dict(),
                         "ema": [e.cpu() for e in ema], "step": step, "best": best, "history": history},
                        resume_path + ".tmp")
             os.replace(resume_path + ".tmp", resume_path)

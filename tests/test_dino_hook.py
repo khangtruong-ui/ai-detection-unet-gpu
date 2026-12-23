@@ -159,3 +159,22 @@ def test_square_boundary_loss_matches_the_original():
     spec.loader.exec_module(trainer)
     got = trainer.loss_fn(logits, mask, pos_weight=1.0, bce_weight=1.0, dice_weight=0.0, edge_weight=20.0)
     assert torch.allclose(got, want, atol=1e-5)
+
+
+def test_lora_warm_start_reproduces_the_source_backbone():
+    from sid_unet.models.dino_lora import DinoLoRALocalizer
+
+    torch.manual_seed(0)
+    source = DinoLoRALocalizer(TINY, pretrained=False, allow_random_init=True, decoder_dim=64,
+                               lora_r=2, lora_alpha=2).eval()
+    with torch.no_grad():
+        for n, p in source.named_parameters():
+            if n.endswith("lora_B"):
+                p.normal_(std=0.02)
+    target = _model(lora_r=4, lora_alpha=8).eval()
+    target.backbone.load_state_dict(
+        {k: v for k, v in source.backbone.state_dict().items() if "lora_" not in k}, strict=False)
+    assert target.load_lora(source.state_dict(), scaling=1.0) == len(target.backbone.blocks)
+    x = torch.randn(1, 3, 64, 64)
+    with torch.no_grad():
+        assert torch.allclose(target.backbone.forward_features(x), source.backbone.forward_features(x), atol=1e-5)
