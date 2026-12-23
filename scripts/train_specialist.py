@@ -271,7 +271,7 @@ def source_validation(sources: List[Dict], size: int, per_source: int) -> Dict[s
                 x, y = to_tensors(pair[0].resize((size, size), Image.BILINEAR),
                                   pair[1].resize((size, size), Image.NEAREST))
                 if y.any():
-                    xs.append(x)
+                    xs.append(x.half())  # held in RAM for the whole run
                     ys.append(y)
                 if len(xs) >= per_source:
                     break
@@ -295,7 +295,7 @@ def benchmark_dev_set(bench_dir: str, size: int):
     idx = select_indices(labels, 120, 40, int(cfg.project.get("seed", 42)))["dev"]
     xs, ys, names = [], [], []
     for batch in ThreadedBatches(ds, idx, 16, 8):
-        xs.append(batch["image"])
+        xs.append(batch["image"].half())  # held in RAM for the whole run
         ys.append(batch["mask"].reshape(len(batch["image"]), 1, size, size))
         names.extend(str(d) for d in batch["dataset"])
     return torch.cat(xs), torch.cat(ys), names
@@ -314,7 +314,7 @@ def mean_iou(model, x: torch.Tensor, y: torch.Tensor, device, batch: int = 16) -
     out = []
     for i in range(0, len(x), batch):
         with torch.autocast("cuda", dtype=amp_dtype(), enabled=device.type == "cuda"):
-            logits = model(x[i:i + batch].to(device))
+            logits = model(x[i:i + batch].to(device).float())
         pred = logits.float() > 0
         gt = y[i:i + batch].to(device) > 0.5
         inter = (pred & gt).flatten(1).sum(1).float()
@@ -457,6 +457,11 @@ def main() -> None:
         best, history, start = saved["best"], saved["history"], saved["step"]
         print(f"resumed at step {start} (best dev iou {best:.4f})", flush=True)
 
+    def weights() -> Dict[str, torch.Tensor]:
+        """The checkpoint tensors on the CPU; models with a frozen backbone may leave it out."""
+        state = getattr(model, "slim_state_dict", model.state_dict)()
+        return {k: v.detach().cpu() for k, v in state.items()}
+
     def upload(paths: List[str]) -> None:
         from huggingface_hub import HfApi
 
@@ -516,8 +521,7 @@ def main() -> None:
             record = {"step": step, "dev_iou": dev_iou, "dev_per_dataset": per, "source_val_iou": scores}
             history.append(record)
             print("EVAL " + json.dumps(record), flush=True)
-            state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-            payload = {"model_state_dict": state, "config": copy.deepcopy(cfg.to_dict()),
+            payload = {"model_state_dict": weights(), "config": copy.deepcopy(cfg.to_dict()),
                        "global_step": step, "epoch": 1, "best_score": max(best, dev_iou)}
             paths = [os.path.join(args.out, "checkpoint_latest.pt"), os.path.join(args.out, "history.json")]
             torch.save(payload, paths[0])
@@ -532,7 +536,7 @@ def main() -> None:
                     p.copy_(b)
             # everything needed to continue after a reclaimed runtime (raw weights, not the EMA)
             resume_path = os.path.join(args.out, "train_state.pt")
-            torch.save({"model_state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+            torch.save({"model_state_dict": weights(),
                         "optimizer": opt.state_dict(), "scheduler": sched.state_dict(), "scaler": scaler.state_dict(),
                         "ema": [e.cpu() for e in ema], "step": step, "best": best, "history": history},
                        resume_path + ".tmp")

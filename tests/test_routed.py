@@ -85,3 +85,29 @@ def test_build_model_loads_both_checkpoints(tmp_path, monkeypatch):
     with torch.no_grad():
         assert model.eval()(torch.randn(2, 3, 16, 16)).shape == (2, 1, 16, 16)
     assert model.last_choice.all()  # constant positive predicted gain
+
+
+def test_averaged_expert_is_the_mean_probability_of_members_and_flips():
+    from sid_unet.models.routed import AveragedExpert
+
+    a, b = _logits([4.0, -1.0]), _logits([0.0, 2.0])
+    out = AveragedExpert([Fixed(a), Fixed(b)])(torch.zeros(2, 3, 8, 8))
+    np.testing.assert_allclose(torch.sigmoid(out), (torch.sigmoid(a) + torch.sigmoid(b)) / 2, atol=1e-6)
+
+    class Left(nn.Module):  # foreground follows the left half of the input, so the flip must be undone
+        def forward(self, x):
+            return x[:, :1] * 12.0 - 6.0
+
+    x = torch.zeros(1, 3, 8, 8)
+    x[..., :4] = 1.0
+    out = AveragedExpert([Left()], flip=True)(x)
+    np.testing.assert_allclose(torch.sigmoid(out), torch.sigmoid(Left()(x)), atol=1e-6)
+
+
+def test_build_routed_accepts_a_list_of_experts(tmp_path):
+    cfg = {"model": {"name": "unet", "features": [4, 8], "aux_classifier": False}}
+    path = str(tmp_path / "net.pt")
+    torch.save({"model_state_dict": build_model(cfg).state_dict(), "config": cfg}, path)
+    model = build_routed({"primary": path, "expert": [path, {"checkpoint": path}]})
+    assert len(model.expert.members) == 2
+    assert model.eval()(torch.randn(2, 3, 32, 32)).shape == (2, 1, 32, 32)

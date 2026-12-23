@@ -280,8 +280,18 @@ class DinoHookLocalizer(nn.Module):
         self.backbone.eval()  # frozen backbone: no dropout / drop-path
         return self
 
+    def _is_frozen_key(self, key: str) -> bool:
+        return key.startswith("backbone.") and not key.endswith(("lora_A", "lora_B"))
+
+    def slim_state_dict(self) -> Dict[str, torch.Tensor]:
+        """Everything but the frozen backbone, which ``timm`` rebuilds: ~0.16 GB instead of 1.3 GB."""
+        return {k: v for k, v in self.state_dict().items() if not self._is_frozen_key(k)}
+
     def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):
-        return super().load_state_dict(convert_peft_keys(state_dict), strict=strict, assign=assign)
+        state_dict = convert_peft_keys(state_dict)
+        if not any(self._is_frozen_key(k) for k in state_dict):  # a slim checkpoint: keep the timm backbone
+            state_dict.update({k: v for k, v in self.state_dict().items() if self._is_frozen_key(k)})
+        return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
     def load_lora(self, state_dict: Dict[str, torch.Tensor], scaling: float) -> int:
         """Warm-start the LoRA from a lower-or-equal-rank LoRA of the same backbone, e.g. ``dino_lora``.

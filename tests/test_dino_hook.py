@@ -198,3 +198,25 @@ def test_mask_follows_a_mirror_padded_image():
     resized = Image.fromarray(rng.integers(0, 255, (48, 32, 3), dtype=np.uint8))
     source = Image.fromarray(mask)
     assert pad_mask_like_image(resized, source) is source
+
+
+def test_slim_checkpoint_keeps_the_backbone_it_was_built_with(tmp_path):
+    torch.manual_seed(0)
+    source = build_model(CFG).eval()
+    with torch.no_grad():
+        for p in (p for p in source.parameters() if p.requires_grad):
+            p.add_(0.01)
+    slim = source.slim_state_dict()
+    assert not any(k.startswith("backbone.") and not k.endswith(("lora_A", "lora_B")) for k in slim)
+    path = tmp_path / "checkpoint_best.pt"
+    torch.save({"model_state_dict": slim, "config": CFG, "epoch": 1}, path)
+
+    torch.manual_seed(0)  # stands in for the same pretrained backbone
+    loaded = UNet.from_checkpoint(str(path), device="cpu").eval()
+    loaded.backbone.load_state_dict(source.backbone.state_dict())
+    x = torch.randn(1, 3, 64, 64)
+    assert torch.allclose(loaded(x), source(x), atol=1e-5)
+
+    del slim["decoder.inner.net.0.weight"]
+    with pytest.raises(RuntimeError, match="Missing key"):
+        build_model(CFG).load_state_dict(slim)
