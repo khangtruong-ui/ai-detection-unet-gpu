@@ -335,3 +335,7 @@ sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
 Checkpoints of the original training script (`{"model": ...}`, PEFT key names) load with
 `DinoHookLocalizer.load_original_checkpoint(path)`. The DINOv3 weights and anything derived from them carry the
 DINOv3 licence.
+
+Routed variants: `routed/focal_dinov3_tta.yaml` adds flip TTA to the specialist (small gain);
+`routed/focal_dino_hook.yaml` uses the `dino_hook` checkpoint as the expert (below the specialist, see
+`docs/dino_hook_integration.md`).

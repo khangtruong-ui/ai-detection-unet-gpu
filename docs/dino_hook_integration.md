@@ -43,3 +43,116 @@ Effect of the fix on existing results (cached probability maps, `scripts/probe_f
 
 The averages barely move because current models score about 0.45 on `COCO_Inpaint`; the old masks capped what
 a perfect model could reach on the affected images at about 0.90.
+
+## 3. Training
+
+`scripts/train_specialist.py` with `configs/experiments/dino_hook/dinov3l_hook_mix.yaml`: 11 public sources, every
+training picture whose perceptual hash is near a benchmark picture removed, loss BCE (positive weight 1.5) + Dice,
+one Colab T4. LoRA is warm-started from the DINOv3+LoRA specialist of `docs/focal_v6_specialist_routing.md`
+(its rank-16 weights embedded in the first 16 of 64 ranks), drop path 0.1. Checkpoints and histories:
+`KhangTruong/dino-hook-localizer` (private).
+
+| Stage | Trained | Input | Steps × batch | Dev IoU during training |
+|---|---|---:|---|---|
+| A | hook + decoder, LoRA frozen, lr 3e-4 | 448 | 3,400 × 8 (stopped: flat) | 0.543, 0.581, 0.579, 0.579 (steps 750 … 3000) |
+| B | hook + decoder lr 1e-4, LoRA lr 2e-5, from A's best | 640 | 1,650 × 4 | 0.603, 0.598, 0.604, 0.600 (steps 400, 800, 1100, 1650) |
+
+* Stage A stopped improving after 1,500 steps. Its best checkpoint scored 0.580 / 0.599 / 0.610 on dev at
+  448 / 640 / 768 px, so inference size mattered more than further head-only steps.
+* Stage B raised the mean IoU on held-out source images from 0.51 to 0.58, but moved the benchmark dev score far
+  less.
+* Inference size and checkpoint were chosen on dev: 0.598 (640), **0.612 (768)**, 0.613 (896); last checkpoint at
+  768: 0.609.
+
+**Not run:** the recipe the model came with (CASIA v2 only, BCE + 20 × boundary BCE). Its config is
+`dinov3l_hook_casia.yaml`; no number here says how it performs.
+
+Running this on a 12 GB host needed page-wise parquet reads, one loader worker, half-precision validation caches
+and, for stage B, activation checkpointing in the backbone and the hooks.
+
+## 4. Results
+
+MVSS-v1 protocol, 1,660 evaluated images, corrected ground truth, protocol post-processing. Offline scores from
+cached probability maps (`scripts/probe_cache.py`, `scripts/probe_fuse.py`). `Specialist` is the DINOv3+LoRA
+linear-head model of PR #44, fed the loader's 512 px image upsampled to 768, as `dino_hook` is.
+
+| System | IoU | F1 | IoU without CASIA_V2 |
+|---|---:|---:|---:|
+| FOCAL v5 | 0.4454 | 0.5007 | 0.4104 |
+| Specialist | 0.6377 | 0.7191 | 0.6298 |
+| `dino_hook` | 0.6095 | 0.6942 | 0.6015 |
+| mean of specialist and `dino_hook` | 0.6365 | 0.7159 | 0.6288 |
+| routed FOCAL / specialist, confidence | 0.6893 | 0.7610 | 0.6728 |
+| routed FOCAL / specialist, linear router | 0.6958 | 0.7678 | 0.6830 |
+| routed FOCAL / `dino_hook`, confidence | 0.6687 | 0.7433 | 0.6510 |
+| routed FOCAL / `dino_hook`, linear router | 0.6764 | 0.7511 | 0.6623 |
+| routed FOCAL / mean of both, linear router | 0.6927 | 0.7651 | 0.6804 |
+| routed among all three, linear router | 0.6969 | 0.7689 | 0.6842 |
+
+**`dino_hook` did not improve the benchmark score.** Alone it is below the specialist (0.610 against 0.638).
+Averaging it with the specialist adds nothing (0.637), and a three-way router is within noise of the two-way one
+(0.697 against 0.696).
+
+| Sub-dataset | FOCAL v5 | Specialist | `dino_hook` |
+|---|---:|---:|---:|
+| CASIA_V1 | 0.840 | 0.832 | 0.753 |
+| CASIA_V2 | 0.894 | 0.739 | 0.711 |
+| COCO_Inpaint | 0.020 | 0.434 | 0.393 |
+| CocoGlide | 0.495 | 0.849 | 0.837 |
+| Columbia_Gray | 0.946 | 0.674 | 0.641 |
+| Coverage | 0.607 | 0.594 | 0.509 |
+| HiFi_IFDL | 0.415 | 0.198 | 0.167 |
+| IMD2020 | 0.057 | 0.560 | 0.619 |
+| IMD2020_RealLife | 0.604 | 0.524 | 0.521 |
+| NIST16 | 0.520 | 0.595 | 0.632 |
+| OpenSDID_Flux.1 | 0.220 | 0.720 | 0.674 |
+| OpenSDID_SD1.5 | 0.117 | 0.725 | 0.669 |
+| OpenSDID_SDXL | 0.084 | 0.681 | 0.610 |
+| SAGI-D | 0.443 | 0.795 | 0.781 |
+
+`dino_hook` is ahead on IMD2020 (+0.06) and NIST16 (+0.04). IMD2020 is one of its two training sources that the
+specialist did not have (the other is inpainted COCO), so that gain is in-domain; it did not gain on
+`COCO_Inpaint`. It is behind on the OpenSDID sub-datasets and `Coverage`.
+
+This is not a like-for-like comparison of the two decoders: the specialist was trained for 16,000 steps with its
+LoRA trainable, on an L4; the `dino_hook` checkpoint evaluated here saw 1,500 steps with its LoRA frozen and 1,100
+with it trainable, on a T4.
+
+## 5. What did improve: flip TTA on the specialist
+
+The routed model now accepts `expert_flip_tta: true` (mean probability over the image and its mirror image; also a
+list of experts to average). Chosen on dev (best routed score 0.698 without, 0.708 with), then measured on the
+evaluation images:
+
+| Offline, corrected ground truth | without TTA | with TTA |
+|---|---:|---:|
+| Specialist alone | 0.6377 | 0.6438 |
+| routed, confidence (default rule) | 0.6893 | 0.6933 |
+| routed, linear router | 0.6958 | 0.6977 |
+
+A small gain (+0.004 on the default rule) for one extra specialist pass per image.
+Config: `configs/experiments/routed/focal_dinov3_tta.yaml`.
+
+## 6. Reproduction
+
+```bash
+pip install -e ".[all]"
+# audit of the benchmark ground truth (flat directory of cross_test-*.parquet files)
+python scripts/audit_benchmark.py --help
+
+# stage A, then stage B from its best checkpoint
+python scripts/train_specialist.py --config configs/experiments/dino_hook/dinov3l_hook_mix.yaml \
+  --benchmark-dir crosstest --data-root train_src --out outputs/hookA --steps 7500 --eval-every 750 \
+  --lora-from hf://KhangTruong/focal-v6-specialist:vitl_lora_ft768/checkpoint_best.pt \
+  --override 'data.image_size=[448,448]' data.batch_size=8 data.num_workers=1 training.freeze_lora=true \
+    model.drop_path=0.1
+python scripts/train_specialist.py --config configs/experiments/dino_hook/dinov3l_hook_mix.yaml \
+  --benchmark-dir crosstest --data-root train_src --out outputs/hookB --steps 1650 --eval-every 550 \
+  --init-from outputs/hookA/checkpoint_best.pt \
+  --override 'data.image_size=[640,640]' data.batch_size=4 data.num_workers=1 training.learning_rate=0.0001 \
+    training.lora_learning_rate=0.00002 model.drop_path=0.1 'model.vit_checkpoint_blocks=[0,24]'
+
+# end to end
+sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
+  --model-configs configs/experiments/routed/focal_dinov3_tta.yaml --samples-per-dataset 120 --no-detach
+```
