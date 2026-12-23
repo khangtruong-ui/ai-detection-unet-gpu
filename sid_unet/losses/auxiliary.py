@@ -34,6 +34,7 @@ class SIDTotalLoss(nn.Module):
         edge_weight: float = 0.0,
         edge_mask_width: int = 7,
         multiscale_weight: float = 0.0,
+        edge_kernel_shape: str = "cross",
     ):
         super().__init__()
         self.mask_loss_fn = CombinedMaskLoss(
@@ -55,7 +56,7 @@ class SIDTotalLoss(nn.Module):
         self._edge_generator: Optional[nn.Module] = None
         if self.edge_weight > 0.0:
             from sid_unet.models.mask_clip import EdgeMaskGenerator
-            self._edge_generator = EdgeMaskGenerator(kernel_size=self.edge_mask_width)
+            self._edge_generator = EdgeMaskGenerator(kernel_size=self.edge_mask_width, shape=edge_kernel_shape)
 
     def forward(
         self,
@@ -235,4 +236,5 @@ def build_loss(config: Any) -> SIDTotalLoss:
         edge_weight=float(loss_cfg.get("edge_weight", loss_cfg.get("edge_lambda", 0.0))),
         edge_mask_width=int(loss_cfg.get("edge_mask_width", model_cfg.get("edge_mask_width", 7))),
         multiscale_weight=float(loss_cfg.get("multiscale_weight", loss_cfg.get("multiscale_loss_weight", 0.0))),
+        edge_kernel_shape=str(loss_cfg.get("edge_kernel_shape", "cross")),
     )

@@ -109,7 +109,7 @@ def test_all_experiment_configs_validity():
             cfg.model.pretrained = False
             cfg.model.allow_random_init = True
             cfg.model.checkpoint_filename = None
-        elif cfg.model.name == "dino_lora":
+        elif cfg.model.name in ("dino_lora", "dino_hook"):
             # tiny RoPE ViT with random weights instead of downloading DINOv3 ViT-L
             cfg.model.backbone_name = "vit_small_patch16_dinov3.lvd1689m"
             cfg.model.pretrained = False
