@@ -1,0 +1,43 @@
+# AutoSplice (3,621 DALL-E 2 edits) under the MVSS-v1 protocol settings (512 px, same post-processing), so
+# its scores sit beside the MVSS-v1 ones. autosplice.yaml evaluates at 384 px. The set has no `dataset`
+# column: do not pass --samples-per-dataset, it would keep only that many images in total.
+project:
+  name: "eval_autosplice_mvss_protocol"
+  device: "auto"
+  output_dir: "outputs/cross_eval_results"
+
+data:
+  dataset_name: "KhangTruong/AutoSplice"
+  streaming: false
+  image_size: [512, 512]
+  batch_size: -1
+  num_workers: -1
+  pin_memory: false
+  eval_split: "cross_test"
+  test_split: "cross_test"
+  test_samples: -1
+
+model:
+  name: "unet"
+  in_channels: 3
+  out_channels: 1
+  features: [64, 128, 256, 512]
+  bilinear: true
+  dropout: 0.0
+  aux_classifier: false
+  num_classes: 3
+
+loss:
+  mask_loss_type: "combined"
+  bce_weight: 0.5
+  dice_weight: 0.5
+  aux_loss_type: "cross_entropy"
+  aux_weight: 0.2
+
+post_processing:
+  enabled: true
+  min_area: 64
+  fill_holes: true
+  max_hole_size: 256
+  morphology: "open_close"
+  morph_kernel_size: 3
