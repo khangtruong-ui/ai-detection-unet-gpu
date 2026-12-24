@@ -338,4 +338,5 @@ DINOv3 licence.
 
 Routed variants: `routed/focal_dinov3_tta.yaml` adds flip TTA to the specialist (small gain);
 `routed/focal_dino_hook.yaml` uses the `dino_hook` checkpoint as the expert (below the specialist, see
-`docs/dino_hook_integration.md`).
+`docs/dino_hook_integration.md`). Routing helps on MVSS-v1 and hurts on AutoSplice
+(same document, section 6).

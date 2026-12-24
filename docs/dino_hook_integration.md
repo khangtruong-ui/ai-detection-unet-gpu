@@ -75,19 +75,20 @@ and, for stage B, activation checkpointing in the backbone and the hooks.
 MVSS-v1 protocol, 1,660 evaluated images, corrected ground truth, protocol post-processing. Offline scores from
 cached probability maps (`scripts/probe_cache.py`, `scripts/probe_fuse.py`). `Specialist` is the DINOv3+LoRA
 linear-head model of PR #44, fed the loader's 512 px image upsampled to 768, as `dino_hook` is.
+*AutoSplice* (italic in every table) is a separate set of 3,621 images, not part of the MVSS-v1 averages (section 6).
 
-| System | IoU | F1 | IoU without CASIA_V2 |
-|---|---:|---:|---:|
-| FOCAL v5 | 0.4454 | 0.5007 | 0.4104 |
-| Specialist | 0.6377 | 0.7191 | 0.6298 |
-| `dino_hook` | 0.6095 | 0.6942 | 0.6015 |
-| mean of specialist and `dino_hook` | 0.6365 | 0.7159 | 0.6288 |
-| routed FOCAL / specialist, confidence | 0.6893 | 0.7610 | 0.6728 |
-| routed FOCAL / specialist, linear router | 0.6958 | 0.7678 | 0.6830 |
-| routed FOCAL / `dino_hook`, confidence | 0.6687 | 0.7433 | 0.6510 |
-| routed FOCAL / `dino_hook`, linear router | 0.6764 | 0.7511 | 0.6623 |
-| routed FOCAL / mean of both, linear router | 0.6927 | 0.7651 | 0.6804 |
-| routed among all three, linear router | 0.6969 | 0.7689 | 0.6842 |
+| System | IoU | F1 | IoU without CASIA_V2 | *AutoSplice IoU* | *AutoSplice F1* |
+|---|---:|---:|---:|---:|---:|
+| FOCAL v5 | 0.4454 | 0.5007 | 0.4104 | *0.5387* | *0.6584* |
+| Specialist | 0.6377 | 0.7191 | 0.6298 | *0.7532* | *0.8454* |
+| `dino_hook` | 0.6095 | 0.6942 | 0.6015 | *0.7347* | *0.8323* |
+| mean of specialist and `dino_hook` | 0.6365 | 0.7159 | 0.6288 | *0.7525* | *0.8447* |
+| routed FOCAL / specialist, confidence | 0.6893 | 0.7610 | 0.6728 | *0.7291* | *0.8228* |
+| routed FOCAL / specialist, linear router | 0.6958 | 0.7678 | 0.6830 | *0.7100* | *0.8094* |
+| routed FOCAL / `dino_hook`, confidence | 0.6687 | 0.7433 | 0.6510 | *0.7022* | *0.8026* |
+| routed FOCAL / `dino_hook`, linear router | 0.6764 | 0.7511 | 0.6623 | *0.7077* | *0.8105* |
+| routed FOCAL / mean of both, linear router | 0.6927 | 0.7651 | 0.6804 | *0.7261* | *0.8240* |
+| routed among all three, linear router | 0.6969 | 0.7689 | 0.6842 | *0.7159* | *0.8153* |
 
 **`dino_hook` did not improve the benchmark score.** Alone it is below the specialist (0.610 against 0.638).
 Averaging it with the specialist adds nothing (0.637), and a three-way router is within noise of the two-way one
@@ -109,6 +110,7 @@ Averaging it with the specialist adds nothing (0.637), and a three-way router is
 | OpenSDID_SD1.5 | 0.117 | 0.725 | 0.669 |
 | OpenSDID_SDXL | 0.084 | 0.681 | 0.610 |
 | SAGI-D | 0.443 | 0.795 | 0.781 |
+| *AutoSplice* | *0.539* | *0.753* | *0.735* |
 
 `dino_hook` is ahead on IMD2020 (+0.06) and NIST16 (+0.04). IMD2020 is one of its two training sources that the
 specialist did not have (the other is inpainted COCO), so that gain is in-domain; it did not gain on
@@ -124,11 +126,11 @@ The routed model now accepts `expert_flip_tta: true` (mean probability over the 
 list of experts to average). Chosen on dev (best routed score 0.698 without, 0.708 with), then measured on the
 evaluation images:
 
-| Offline, corrected ground truth | without TTA | with TTA |
-|---|---:|---:|
-| Specialist alone | 0.6377 | 0.6438 |
-| routed, confidence (default rule) | 0.6893 | 0.6933 |
-| routed, linear router | 0.6958 | 0.6977 |
+| Offline IoU, corrected ground truth | without TTA | with TTA | *AutoSplice without TTA* | *AutoSplice with TTA* |
+|---|---:|---:|---:|---:|
+| Specialist alone | 0.6377 | 0.6438 | *0.7532* | *0.7577* |
+| routed, confidence (default rule) | 0.6893 | 0.6933 | *0.7291* | *0.7293* |
+| routed, linear router | 0.6958 | 0.6977 | *0.7100* | *0.7133* |
 
 A small gain (+0.004 on the default rule) for one extra specialist pass per image.
 Config: `configs/experiments/routed/focal_dinov3_tta.yaml`.
@@ -147,7 +149,42 @@ was 0.6884. Reports: `evaluation/end_to_end/` of `KhangTruong/dino-hook-localize
 | Coverage | 0.683 | OpenSDID_SDXL | 0.669 |
 | HiFi_IFDL | 0.318 | SAGI-D | 0.788 |
 
-## 6. Reproduction
+## 6. `dino_hook` alone, end to end, and AutoSplice
+
+[`KhangTruong/AutoSplice`](https://huggingface.co/datasets/KhangTruong/AutoSplice): 3,621 DALL-E 2 edits with binary
+masks, **all** of them evaluated, under the MVSS-v1 protocol settings
+(`configs/cross-eval/AutoSplice-MVSS-protocol.yaml`: 512 px, same post-processing; the older `autosplice.yaml` uses
+384 px, so its scores are not comparable). Nothing was chosen or fitted on it: inference size, checkpoint, TTA and
+routers all come from the MVSS-v1 dev images.
+
+Official `sid-cross-eval` runs of `dino_hook` alone at 768 px (T4, fp16; checkpoint `eval768/checkpoint_best.pt`, the
+stage B weights with `input_size: 768` recorded). Both equal the offline scores of section 4.
+
+| Set | Images | IoU (95 % CI) | F1 | AUROC | Pixel accuracy |
+|---|---:|---:|---:|---:|---:|
+| MVSS-v1 | 1,660 | 0.6095 (0.5939-0.6250) | 0.6942 | 0.9313 | 0.9148 |
+| *AutoSplice* | *3,621* | *0.7347 (0.7289-0.7405)* | *0.8323* | *0.9296* | *0.8740* |
+
+What AutoSplice shows:
+
+* **Routing hurts here.** Every routed system is below its expert used alone: specialist with TTA 0.758, routed 0.729
+  (confidence) or 0.713 (linear router); `dino_hook` 0.735, routed 0.702 or 0.708. The routers' gain on MVSS-v1 does
+  not carry over to this set, so the routed default is the best choice on MVSS-v1 and not in general.
+* The specialist stays ahead of `dino_hook` (0.753 against 0.735), and averaging the two adds nothing (0.753).
+
+How to read the numbers:
+
+* Edited regions are large (median 44 % of the image): marking **every pixel** as edited already scores IoU 0.409 and
+  F1 0.539.
+* Every image is tampered, so false positives on authentic images are not measured here either.
+* No training mix of FOCAL v5, the specialist or `dino_hook` lists AutoSplice. No perceptual-hash audit of those mixes
+  against AutoSplice was run.
+* Fused and routed rows are offline scores from cached maps; no routed model was run end to end on this set.
+
+Reports, logs and probability maps: `evaluation/autosplice/` (and `evaluation/end_to_end_dino_hook/` for MVSS-v1) in
+`KhangTruong/dino-hook-localizer`.
+
+## 7. Reproduction
 
 ```bash
 pip install -e ".[all]"
@@ -169,4 +206,16 @@ python scripts/train_specialist.py --config configs/experiments/dino_hook/dinov3
 # end to end
 sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
   --model-configs configs/experiments/routed/focal_dinov3_tta.yaml --samples-per-dataset 120 --no-detach
+
+# dino_hook alone (add --samples-per-dataset 120 for MVSS-v1; never for AutoSplice, which has no `dataset` column)
+sid-cross-eval --cross-configs configs/cross-eval/AutoSplice-MVSS-protocol.yaml \
+  --checkpoints hf://KhangTruong/dino-hook-localizer:eval768/checkpoint_best.pt --precision fp16 --no-detach
+
+# AutoSplice probability maps (one call per model, see sections 4 and 5 for the models)
+python scripts/probe_cache.py --data-dir autosplice --out probes_as --sets eval --per-dataset 100000 \
+  --dev-per-dataset 0 --precision fp16 --upsample-to 768 \
+  --model hook768=hf://KhangTruong/dino-hook-localizer:stageB_lora640/checkpoint_best.pt
+# copy gt_dev.npz and prob_*_dev.npz of MVSS-v1 into probes_as, so routers are fitted on MVSS-v1 dev only
+python scripts/probe_fuse.py --probes probes_as --baseline v5 --expert hook768 \
+  --report hook768 hook768:route_confidence hook768:route
 ```

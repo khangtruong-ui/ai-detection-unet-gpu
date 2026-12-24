@@ -74,3 +74,13 @@ colab stop -s sid                            # ALWAYS
   script, and kill a restart wrapper before the process it restarts.
 - Never put a token on a `colab ssh` command line (a killed shell echoes the whole line): upload it to
   `/root/.cache/huggingface/token`.
+
+## Field notes (T4 AutoSplice evaluation session, Dec 2026)
+- L4 answered 503 for ~40 min over 8 tries; a T4 was free at once. Queue jobs that also fit a T4 (12 GB RAM, 2 vCPUs).
+- T4, fp16, img/s: `dino_hook` at 768 px 2.0, DINOv3 specialist at 768 px 5.3 (flip TTA 2.7), FOCAL v5 0.9.
+- `sid-cross-eval --samples-per-dataset N` on a dataset **without a `dataset` column** (AutoSplice) keeps N images in
+  total, not the whole set. Leave the flag out there (`probe_cache.py`: `--per-dataset 100000 --dev-per-dataset 0`).
+- To score a new set with routers fitted on MVSS-v1, copy the MVSS-v1 `gt_dev.npz` / `prob_*_dev.npz` next to the new
+  set's `*_eval.npz` and run `probe_fuse.py` there.
+- `sid-cross-eval` rebuilds a model from the checkpoint's embedded config: `--override` cannot set `input_size`. Save a
+  checkpoint copy with it recorded.
