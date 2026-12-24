@@ -56,6 +56,32 @@ def _mask_logits(out: Any, size) -> torch.Tensor:
     return out
 
 
+class AveragedExpert(nn.Module):
+    """Mean foreground probability of several experts (and optionally of their horizontal flips).
+
+    Returns ``[B, 1, H, W]`` logits of that mean, so it can stand wherever one expert does.
+    """
+
+    def __init__(self, members, flip: bool = False) -> None:
+        super().__init__()
+        if not members:
+            raise ValueError("an averaged expert needs at least one member")
+        self.members = nn.ModuleList(members)
+        self.flip = bool(flip)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        size = x.shape[-2:]
+        total, count = 0.0, 0
+        for member in self.members:
+            total = total + torch.sigmoid(_mask_logits(member(x), size))
+            count += 1
+            if self.flip:
+                total = total + torch.sigmoid(_mask_logits(member(x.flip(-1)), size)).flip(-1)
+                count += 1
+        p = (total / count).clamp(1e-6, 1.0 - 1e-6)
+        return torch.log(p) - torch.log1p(-p)
+
+
 class RoutedLocalizer(nn.Module):
     """Return, per image, either the primary's or the expert's ``[B, 1, H, W]`` mask logits."""
 
@@ -101,20 +127,42 @@ class RoutedLocalizer(nn.Module):
         return torch.where(use[:, None, None, None], b, a)
 
 
+def _load_expert(spec, input_size) -> nn.Module:
+    """``spec``: a checkpoint reference, or a mapping ``{checkpoint, input_size}``."""
+    from sid_unet.models.unet import UNet
+
+    if isinstance(spec, Mapping):
+        spec, input_size = spec.get("checkpoint"), spec.get("input_size", input_size)
+    if not spec:
+        raise ValueError("every expert needs a checkpoint (path or Hugging Face reference).")
+    expert = UNet.from_checkpoint(str(spec))
+    if input_size:
+        if not hasattr(expert, "input_size"):
+            raise ValueError("an expert input size needs an expert with an `input_size` setting.")
+        expert.input_size = int(input_size)
+    return expert
+
+
 def build_routed(model_cfg: Mapping[str, Any]) -> RoutedLocalizer:
-    """Build from config: ``primary`` / ``expert`` are checkpoints (path or Hugging Face reference)."""
+    """Build from config: ``primary`` / ``expert`` are checkpoints (path or Hugging Face reference).
+
+    ``expert`` may also be a list (of references or ``{checkpoint, input_size}``): their probabilities are
+    averaged (:class:`AveragedExpert`); ``expert_flip_tta`` adds the horizontally flipped views.
+    """
     from sid_unet.models.unet import UNet
 
     for key in ("primary", "expert"):
         if not model_cfg.get(key):
             raise ValueError(f"routed model needs model.{key} (checkpoint path or Hugging Face reference).")
     primary = UNet.from_checkpoint(str(model_cfg.get("primary")))
-    expert = UNet.from_checkpoint(str(model_cfg.get("expert")))
-    size = model_cfg.get("expert_input_size", None)
-    if size:
-        if not hasattr(expert, "input_size"):
-            raise ValueError("model.expert_input_size needs an expert with an `input_size` setting.")
-        expert.input_size = int(size)
+    spec, size = model_cfg.get("expert"), model_cfg.get("expert_input_size", None)
+    flip = bool(model_cfg.get("expert_flip_tta", False))
+    if isinstance(spec, (list, tuple)):
+        expert = AveragedExpert([_load_expert(s, size) for s in spec], flip=flip)
+    else:
+        expert = _load_expert(spec, size)
+        if flip:
+            expert = AveragedExpert([expert], flip=True)
 
     rule = str(model_cfg.get("rule", "confidence"))
     router = None

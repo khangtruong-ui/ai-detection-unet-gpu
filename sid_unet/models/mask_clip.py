@@ -142,15 +142,20 @@ class EdgeMaskGenerator(nn.Module):
     (default width 7 in OpenSDI) to emphasize manipulation boundaries during training.
     """
 
-    def __init__(self, kernel_size: int = 7) -> None:
+    def __init__(self, kernel_size: int = 7, shape: str = "cross") -> None:
         super().__init__()
         if kernel_size % 2 == 0 or kernel_size < 1:
             raise ValueError(f"EdgeMaskGenerator kernel_size must be a positive odd integer, got {kernel_size}")
         self.kernel_size = int(kernel_size)
         kernel = torch.zeros((1, 1, self.kernel_size, self.kernel_size), dtype=torch.float32)
         mid = self.kernel_size // 2
-        kernel[0, 0, mid : mid + 1, :] = 1.0
-        kernel[0, 0, :, mid : mid + 1] = 1.0
+        if shape == "cross":
+            kernel[0, 0, mid : mid + 1, :] = 1.0
+            kernel[0, 0, :, mid : mid + 1] = 1.0
+        elif shape == "square":
+            kernel[:] = 1.0
+        else:
+            raise ValueError(f"EdgeMaskGenerator shape must be 'cross' or 'square', got {shape!r}")
         self.register_buffer("kernel", kernel, persistent=False)
 
     def _dilate(self, mask: torch.Tensor) -> torch.Tensor:

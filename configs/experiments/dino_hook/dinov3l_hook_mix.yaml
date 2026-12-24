@@ -1,0 +1,68 @@
+# DINOv3 ViT-L + QKV LoRA (r64) + ViT-Hook + FPN on a broad tamper mix (scripts/train_specialist.py).
+project:
+  name: "dinov3l_hook_mix"
+  seed: 42
+  device: "auto"
+
+data:
+  image_size: [512, 512]
+  batch_size: 24
+  num_workers: 11
+  # drop training images this close (64-bit dHash) to any benchmark image; wider for CASIA-v2.0, whose train
+  # split overlaps the benchmark's CASIA_V2 test images (scripts/audit_casia_overlap.py)
+  dedup_hamming: 2
+  # weight = sampling probability; shards = how many evenly spaced shards to download
+  sources:
+    - {name: opensdi_sd15, repo: "nebula/OpenSDI_train",   pattern: "data/sd15-*",  shards: 8,  weight: 0.11}
+    - {name: opensdi_flux, repo: "nebula/OpenSDIDplus",    pattern: "data/flux-*",  key_prefix: "partial/flux/fake", shards: 8,  weight: 0.11}
+    - {name: opensdi_sdxl, repo: "nebula/OpenSDIDplus",    pattern: "data/sdxl-*",  key_prefix: "partial/sdxl/fake", shards: 6,  weight: 0.08}
+    - {name: opensdi_sd3,  repo: "nebula/OpenSDIDplus",    pattern: "data/sd3-*",   key_prefix: "partial/sd3/fake",  shards: 5,  weight: 0.05}
+    - {name: opensdi_sd2,  repo: "nebula/OpenSDIDplus",    pattern: "data/sd2-*",   key_prefix: "partial/sd2/fake",  shards: 5,  weight: 0.05}
+    - {name: deal300k,     repo: "FlyHorseJ/DEAL-300K",    pattern: "train-*.parquet", shards: 10, weight: 0.10}
+    - {name: sid_set,      repo: "saberzl/SID_Set",        pattern: "data/train-*", shards: 8,  weight: 0.10, keep_synthetic: 0.03, keep_real: 0.2}
+    - {name: casia2,       repo: "KhangTruong/MVSS-train-set", pattern: "data/train-casia-v2.0-*", shards: 99, weight: 0.14, dedup_hamming: 10}
+    - {name: defacto,      repo: "KhangTruong/MVSS-train-set", pattern: "data/train-defacto-84k-*", shards: 20, weight: 0.10}
+    # inpainting collections with the same generators as the benchmark's COCO_Inpaint and IMD2020 sets:
+    # those two sub-datasets are in-domain for this model
+    - {name: coco_inpaint, repo: "KhangTruong/COCO-inpainted", pattern: "data/train-*", shards: 14, weight: 0.08, dedup_hamming: 8}
+    - {name: imd2020,      repo: "KhangTruong/IMD2020",        pattern: "data/train-*", shards: 20, weight: 0.08, dedup_hamming: 8}
+
+model:
+  name: "dino_hook"
+  backbone_name: "vit_large_patch16_dinov3.lvd1689m"
+  lora_r: 64
+  lora_alpha: 128.0
+  num_hook: 4
+  conv_inplane: 64
+  heads: 16
+  n_points: 4
+  deform_ratio: 0.5
+  msmlp_ratio: 0.25
+  drop_path: 0.4              # in the hooks only
+  pos_grid: 32                # training side / 16
+  vit_checkpoint_blocks: [12, 24]
+  fpn_levels: 2
+  fpn_dim: 256
+  pretrained: true
+  aux_classifier: false
+  num_classes: 2
+  in_channels: 3
+  out_channels: 1
+
+loss:
+  mask_loss_type: "combined"
+  bce_weight: 1.0
+  dice_weight: 1.0
+  pos_weight: 1.5
+  edge_weight: 0.0
+  edge_mask_width: 7
+  edge_kernel_shape: "square"
+
+training:
+  learning_rate: 0.0003        # hook + decoder
+  lora_learning_rate: 0.0001
+  weight_decay: 0.05
+  grad_clip_norm: 5.0
+  gradient_accumulation_steps: 1
+  gradient_checkpointing: false
+  ema_decay: 0.998

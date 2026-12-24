@@ -573,6 +573,25 @@ def build_model(config: Any) -> nn.Module:
             grad_checkpointing=ckpt_flag,
         )
 
+    if model_name in ("dino_hook", "dino-hook", "dinohook", "dino_vit_hook"):
+        from sid_unet.models.dino_hook import DinoHookLocalizer
+        from sid_unet.models.dino_lora import DEFAULT_BACKBONE
+        options = {
+            key: model_cfg.get(key)
+            for key in (
+                "lora_r", "lora_alpha", "num_hook", "conv_inplane", "heads", "n_points", "deform_ratio",
+                "msmlp_ratio", "drop_path", "pos_grid", "hook_checkpoint", "vit_checkpoint_blocks",
+                "fpn_levels", "fpn_dim", "input_size",
+            )
+            if model_cfg.get(key) is not None
+        }
+        return DinoHookLocalizer(
+            backbone_name=str(model_cfg.get("backbone_name", DEFAULT_BACKBONE)),
+            pretrained=bool(model_cfg.get("pretrained", True)),
+            allow_random_init=bool(model_cfg.get("allow_random_init", False)),
+            **options,
+        )
+
     if any(k in model_name for k in ["noise-rag", "noise_rag", "noiserag"]) or any(
         k in backbone for k in ["noise-rag", "noise_rag", "noiserag"]
     ):

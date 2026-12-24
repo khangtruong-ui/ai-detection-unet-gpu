@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Train the ``dino_lora`` tamper-localization specialist on a weighted mix of public datasets.
+"""Train a tamper-localization specialist (``dino_lora`` or ``dino_hook``) on a weighted mix of public datasets.
 
 Why not ``sid-train``: the sources have different schemas (missing masks on real / fully synthetic
 rows), must be mixed by weight, and must be filtered against the benchmark; the LR schedule also
@@ -38,6 +38,7 @@ import torch.nn.functional as F
 from PIL import Image, ImageEnhance, ImageFile, ImageFilter
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
+from sid_unet.dataset.mask_utils import pad_mask_like_image
 from sid_unet.models.unet import build_model
 from sid_unet.utils.config import load_config
 
@@ -62,16 +63,25 @@ def _open(value) -> Image.Image | None:
 
 def benchmark_hashes(bench_dir: str) -> np.ndarray:
     """Difference hashes of every benchmark image (cached next to the data)."""
-    cache = os.path.join(bench_dir, "_dhash.npy")
+    cache = os.path.join(bench_dir, "_dhash_v2.npy")
     if os.path.exists(cache):
         return np.load(cache)
     from concurrent.futures import ThreadPoolExecutor
 
+    def hashes(row: Dict) -> List[int]:
+        # a mirror-padded picture is also hashed without its padding, as a training copy would have it
+        image, mask = _open(row["image"]), _open(row.get("mask"))
+        out = [dhash(image)]
+        if mask is not None and mask.size != image.size and pad_mask_like_image(image, mask) is not mask:
+            out.append(dhash(image.crop((0, 0, *mask.size))))
+        return out
+
     out: List[int] = []
     with ThreadPoolExecutor(12) as pool:
         for path in sorted(glob.glob(f"{bench_dir}/*.parquet")):
-            for batch in pq.ParquetFile(path).iter_batches(batch_size=64, columns=["image"]):
-                out.extend(pool.map(lambda v: dhash(_open(v)), batch.column("image").to_pylist()))
+            for batch in pq.ParquetFile(path).iter_batches(batch_size=64, columns=["image", "mask"]):
+                for found in pool.map(hashes, batch.to_pylist()):
+                    out.extend(found)
     arr = np.array(out, dtype=np.uint64)
     np.save(cache, arr)
     return arr
@@ -154,7 +164,7 @@ def row_to_pair(row: Dict, src: Dict, rng: random.Random):
     image = image.convert("RGB")
     if mask is None:
         return image, Image.new("L", image.size, 0)
-    mask = mask.convert("L")
+    mask = pad_mask_like_image(image, mask).convert("L")
     if mask.size != image.size:
         mask = mask.resize(image.size, Image.NEAREST)
     return image, mask.point(lambda p: 255 if p >= 128 else 0)
@@ -211,12 +221,14 @@ class MixStream(IterableDataset):
         while True:
             rng.shuffle(files)
             for path in files:
-                pf = pq.ParquetFile(path)
+                # stream each row group page by page: image row groups run to hundreds of MB and every
+                # worker holds one per source
+                pf = pq.ParquetFile(path, buffer_size=1 << 20, pre_buffer=False)
                 cols = [c for c in ("image", "mask", "label") if c in pf.schema_arrow.names]
                 groups = list(range(pf.num_row_groups))
                 rng.shuffle(groups)
                 for g in groups:
-                    for batch in pf.iter_batches(batch_size=64, row_groups=[g], columns=cols):
+                    for batch in pf.iter_batches(batch_size=16, row_groups=[g], columns=cols):
                         rows = batch.to_pylist()
                         rng.shuffle(rows)
                         yield from rows
@@ -259,7 +271,7 @@ def source_validation(sources: List[Dict], size: int, per_source: int) -> Dict[s
                 x, y = to_tensors(pair[0].resize((size, size), Image.BILINEAR),
                                   pair[1].resize((size, size), Image.NEAREST))
                 if y.any():
-                    xs.append(x)
+                    xs.append(x.half())  # held in RAM for the whole run
                     ys.append(y)
                 if len(xs) >= per_source:
                     break
@@ -283,7 +295,7 @@ def benchmark_dev_set(bench_dir: str, size: int):
     idx = select_indices(labels, 120, 40, int(cfg.project.get("seed", 42)))["dev"]
     xs, ys, names = [], [], []
     for batch in ThreadedBatches(ds, idx, 16, 8):
-        xs.append(batch["image"])
+        xs.append(batch["image"].half())  # held in RAM for the whole run
         ys.append(batch["mask"].reshape(len(batch["image"]), 1, size, size))
         names.extend(str(d) for d in batch["dataset"])
     return torch.cat(xs), torch.cat(ys), names
@@ -291,12 +303,18 @@ def benchmark_dev_set(bench_dir: str, size: int):
 
 # --------------------------------------------------------------------------- training
 
+def amp_dtype() -> torch.dtype:
+    """bf16 where the GPU computes it natively, else fp16 (with loss scaling): a T4 has no bf16."""
+    native = torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8
+    return torch.bfloat16 if native else torch.float16
+
+
 @torch.inference_mode()
 def mean_iou(model, x: torch.Tensor, y: torch.Tensor, device, batch: int = 16) -> np.ndarray:
     out = []
     for i in range(0, len(x), batch):
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            logits = model(x[i:i + batch].to(device))
+        with torch.autocast("cuda", dtype=amp_dtype(), enabled=device.type == "cuda"):
+            logits = model(x[i:i + batch].to(device).float())
         pred = logits.float() > 0
         gt = y[i:i + batch].to(device) > 0.5
         inter = (pred & gt).flatten(1).sum(1).float()
@@ -305,15 +323,32 @@ def mean_iou(model, x: torch.Tensor, y: torch.Tensor, device, batch: int = 16) -
     return np.array(out)
 
 
-def loss_fn(logits: torch.Tensor, target: torch.Tensor, pos_weight: float) -> torch.Tensor:
+def edge_band(mask: torch.Tensor, width: int) -> torch.Tensor:
+    """Pixels within the ``width x width`` neighbourhood of the mask boundary (dilation minus erosion)."""
+    pad = width // 2
+    dilated = F.max_pool2d(mask, width, stride=1, padding=pad)
+    eroded = -F.max_pool2d(-mask, width, stride=1, padding=pad)
+    return dilated - eroded
+
+
+def loss_fn(logits: torch.Tensor, target: torch.Tensor, pos_weight: float = 1.0, bce_weight: float = 1.0,
+            dice_weight: float = 1.0, edge_weight: float = 0.0, edge_width: int = 7) -> torch.Tensor:
+    """``bce_weight * BCE + dice_weight * Dice (tampered images) + edge_weight * BCE in the boundary band``."""
     logits = logits.float()
-    bce = F.binary_cross_entropy_with_logits(
+    loss = bce_weight * F.binary_cross_entropy_with_logits(
         logits, target, pos_weight=torch.tensor(pos_weight, device=logits.device))
-    p = torch.sigmoid(logits).flatten(1)
-    t = target.flatten(1)
-    dice = 1 - (2 * (p * t).sum(1) + 1) / (p.sum(1) + t.sum(1) + 1)
-    has = t.sum(1) > 0
-    return bce + (dice[has].mean() if has.any() else logits.new_zeros(()))
+    if dice_weight:
+        p = torch.sigmoid(logits).flatten(1)
+        t = target.flatten(1)
+        dice = 1 - (2 * (p * t).sum(1) + 1) / (p.sum(1) + t.sum(1) + 1)
+        has = t.sum(1) > 0
+        if has.any():
+            loss = loss + dice_weight * dice[has].mean()
+    if edge_weight:
+        # averaged over all pixels, as in the DINOv3-IML / IML-ViT loss
+        loss = loss + edge_weight * F.binary_cross_entropy_with_logits(
+            logits, target, weight=edge_band(target, edge_width))
+    return loss
 
 
 def main() -> None:
@@ -325,9 +360,14 @@ def main() -> None:
     ap.add_argument("--steps", type=int, required=True)
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--init-from", default=None, help="checkpoint to warm-start the weights from")
+    ap.add_argument("--resume", default=None, help="train_state.pt of an interrupted run of the same config")
+    ap.add_argument("--lora-from", default=None,
+                    help="checkpoint (path or hf://repo:file) of a model on the same backbone to take the LoRA from")
     ap.add_argument("--hf-repo", default=None)
     ap.add_argument("--hf-subdir", default="run")
     ap.add_argument("--override", nargs="*", default=[])
+    ap.add_argument("--source-val", type=int, default=48, help="held-out images per training source")
+    ap.add_argument("--fetch-only", action="store_true", help="download the sources and hash the benchmark, then stop")
     args = ap.parse_args()
 
     cfg = load_config(args.config, overrides=args.override)
@@ -342,7 +382,9 @@ def main() -> None:
     sources = [fetch_source(dict(s), args.data_root) for s in data["sources"]]
     bench = benchmark_hashes(args.benchmark_dir)
     print(f"benchmark hashes: {len(bench)}", flush=True)
-    val = source_validation(sources, size, per_source=48)
+    if args.fetch_only:
+        return
+    val = source_validation(sources, size, per_source=args.source_val)
     dev_x, dev_y, dev_names = benchmark_dev_set(args.benchmark_dir, size)
     dev_pos = dev_y.flatten(1).any(1).numpy()
 
@@ -352,16 +394,31 @@ def main() -> None:
         state = torch.load(args.init_from, map_location="cpu", weights_only=False)["model_state_dict"]
         missing, unexpected = model.load_state_dict(state, strict=False)
         print(f"warm start: missing={len(missing)} unexpected={len(unexpected)}", flush=True)
+    if args.lora_from:
+        path = args.lora_from
+        if path.startswith("hf://"):
+            from huggingface_hub import hf_hub_download
+
+            path = hf_hub_download(*path[5:].split(":", 1))
+        source = torch.load(path, map_location="cpu", weights_only=False)
+        src_model = source["config"]["model"]
+        scaling = float(src_model.get("lora_alpha", 16.0)) / int(src_model.get("lora_r", 16))
+        print(f"LoRA warm start: {model.load_lora(source['model_state_dict'], scaling)} blocks", flush=True)
+    if train.get("freeze_lora", False):
+        for n, p in model.named_parameters():
+            if n.endswith(("lora_A", "lora_B")):
+                p.requires_grad = False
     named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     lora = [p for n, p in named if n.endswith(("lora_A", "lora_B"))]
     head = [p for n, p in named if not n.endswith(("lora_A", "lora_B"))]
     print(f"trainable: lora {sum(p.numel() for p in lora) / 1e6:.2f}M head {sum(p.numel() for p in head) / 1e6:.2f}M",
           flush=True)
     lr_head, lr_lora = float(train.learning_rate), float(train.get("lora_learning_rate", train.learning_rate))
-    opt = torch.optim.AdamW(
-        [{"params": lora, "lr": lr_lora}, {"params": head, "lr": lr_head}],
-        weight_decay=float(train.weight_decay), fused=device.type == "cuda",
-    )
+    groups = [{"params": p, "lr": lr} for p, lr in ((lora, lr_lora), (head, lr_head)) if p]
+    opt = torch.optim.AdamW(groups, weight_decay=float(train.weight_decay), fused=device.type == "cuda")
+    dtype = amp_dtype()
+    scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda" and dtype == torch.float16,
+                                  init_scale=2.0 ** 12)
     warmup = min(500, args.steps // 10)
 
     def schedule(step: int) -> float:
@@ -382,8 +439,28 @@ def main() -> None:
         pin_memory=True, prefetch_factor=4, persistent_workers=True,
     )
     stream = iter(loader)
-    ema_model_state = None
-    best, history, uploader = -1.0, [], None
+    best, history, uploader, start = -1.0, [], None, 0
+    loss_cfg = cfg.to_dict().get("loss", {})
+    loss_args = {k: float(loss_cfg[k]) for k in ("pos_weight", "bce_weight", "dice_weight", "edge_weight")
+                 if k in loss_cfg}
+    loss_args["edge_width"] = int(loss_cfg.get("edge_mask_width", 7))
+    clip = float(train.get("grad_clip_norm", 1.0))
+    print(f"loss {loss_args} grad clip {clip}", flush=True)
+    if args.resume:
+        saved = torch.load(args.resume, map_location="cpu", weights_only=False)
+        model.load_state_dict(saved["model_state_dict"])
+        opt.load_state_dict(saved["optimizer"])
+        sched.load_state_dict(saved["scheduler"])
+        if scaler.is_enabled() and saved.get("scaler"):
+            scaler.load_state_dict(saved["scaler"])
+        ema = [e.to(device) for e in saved["ema"]]
+        best, history, start = saved["best"], saved["history"], saved["step"]
+        print(f"resumed at step {start} (best dev iou {best:.4f})", flush=True)
+
+    def weights() -> Dict[str, torch.Tensor]:
+        """The checkpoint tensors on the CPU; models with a frozen backbone may leave it out."""
+        state = getattr(model, "slim_state_dict", model.state_dict)()
+        return {k: v.detach().cpu() for k, v in state.items()}
 
     def upload(paths: List[str]) -> None:
         from huggingface_hub import HfApi
@@ -404,17 +481,19 @@ def main() -> None:
     model.train()
     model.backbone.eval()
     t0, running = time.time(), 0.0
-    for step in range(1, args.steps + 1):
+    for step in range(start + 1, args.steps + 1):
         for _ in range(accum):
             x, y = next(stream)
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            with torch.autocast("cuda", dtype=dtype, enabled=device.type == "cuda"):
                 logits = model(x)
-            loss = loss_fn(logits, y, float(cfg.loss.get("pos_weight", 1.0))) / accum
-            loss.backward()
+            loss = loss_fn(logits, y, **loss_args) / accum
+            scaler.scale(loss).backward()
             running += loss.detach()
-        torch.nn.utils.clip_grad_norm_(lora + head, 1.0)
-        opt.step()
+        scaler.unscale_(opt)
+        torch.nn.utils.clip_grad_norm_(lora + head, clip)
+        scaler.step(opt)
+        scaler.update()
         opt.zero_grad(set_to_none=True)
         sched.step()
         with torch.no_grad():
@@ -422,7 +501,7 @@ def main() -> None:
             torch._foreach_lerp_(ema, [p for _, p in named], 1 - d)
 
         if step % 50 == 0:
-            rate = step * batch_size * accum / (time.time() - t0)
+            rate = (step - start) * batch_size * accum / (time.time() - t0)
             print(f"step {step}/{args.steps} loss {float(running) / 50:.4f} {rate:.1f} img/s "
                   f"mem {torch.cuda.max_memory_allocated() / 2**30 if device.type == 'cuda' else 0:.1f}G", flush=True)
             running = 0.0
@@ -442,8 +521,7 @@ def main() -> None:
             record = {"step": step, "dev_iou": dev_iou, "dev_per_dataset": per, "source_val_iou": scores}
             history.append(record)
             print("EVAL " + json.dumps(record), flush=True)
-            state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-            payload = {"model_state_dict": state, "config": copy.deepcopy(cfg.to_dict()),
+            payload = {"model_state_dict": weights(), "config": copy.deepcopy(cfg.to_dict()),
                        "global_step": step, "epoch": 1, "best_score": max(best, dev_iou)}
             paths = [os.path.join(args.out, "checkpoint_latest.pt"), os.path.join(args.out, "history.json")]
             torch.save(payload, paths[0])
@@ -453,12 +531,19 @@ def main() -> None:
                 best = dev_iou
                 paths.append(os.path.join(args.out, "checkpoint_best.pt"))
                 torch.save(payload, paths[-1])
-            if args.hf_repo and (uploader is None or not uploader.is_alive()):
-                uploader = threading.Thread(target=upload, args=(paths,))
-                uploader.start()
             with torch.no_grad():
                 for (_, p), b in zip(named, backup):
                     p.copy_(b)
+            # everything needed to continue after a reclaimed runtime (raw weights, not the EMA)
+            resume_path = os.path.join(args.out, "train_state.pt")
+            torch.save({"model_state_dict": weights(),
+                        "optimizer": opt.state_dict(), "scheduler": sched.state_dict(), "scaler": scaler.state_dict(),
+                        "ema": [e.cpu() for e in ema], "step": step, "best": best, "history": history},
+                       resume_path + ".tmp")
+            os.replace(resume_path + ".tmp", resume_path)
+            if args.hf_repo and (uploader is None or not uploader.is_alive()):
+                uploader = threading.Thread(target=upload, args=(paths + [resume_path],))
+                uploader.start()
             model.train()
             model.backbone.eval()
 

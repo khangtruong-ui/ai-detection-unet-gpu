@@ -62,3 +62,25 @@ colab stop -s sid                            # ALWAYS
 - `sid-cross-eval` detaches into the background by default: scripted jobs need `--no-detach`, or the log captured by the caller holds only the "running in background" banner.
 - A job started detached (`Popen(..., start_new_session=True)`) leaves the kernel IDLE, and an idle runtime can be reclaimed while the job is still running (lost at ~50 min, `colab download` polling did not count). For long jobs run a **blocking** cell (`subprocess.run(...)` in a locally backgrounded `colab exec --timeout <job length>`), so the kernel stays BUSY, and upload each result to HF as soon as it exists.
 - `colab download` keeps working when `colab exec` answers `Connection was lost`: poll logs that way.
+
+## Field notes (T4 ViT-L training session, Dec 2026)
+- A standard T4 VM has **12 GB RAM, 2 vCPUs, 15 GB VRAM** and no swap (`swapon` is not permitted). DataLoader workers
+  that each hold one parquet row group per source get killed: open with `pq.ParquetFile(path, buffer_size=1 << 20,
+  pre_buffer=False)`, use small `iter_batches`, 1-2 workers, and keep cached validation tensors in half precision.
+- No native bf16 on T4: use fp16 with a `GradScaler`.
+- A small job runner (run `/content/job_*.sh` in name order inside one blocking `exec` cell, write `<job>.done`)
+  lets you queue, replace and resume work on a running VM with `colab upload`.
+- `pkill -f <pattern>` over `colab ssh` also matches the ssh shell itself: find PIDs with `ps | awk` in an uploaded
+  script, and kill a restart wrapper before the process it restarts.
+- Never put a token on a `colab ssh` command line (a killed shell echoes the whole line): upload it to
+  `/root/.cache/huggingface/token`.
+
+## Field notes (T4 AutoSplice evaluation session, Dec 2026)
+- L4 answered 503 for ~40 min over 8 tries; a T4 was free at once. Queue jobs that also fit a T4 (12 GB RAM, 2 vCPUs).
+- T4, fp16, img/s: `dino_hook` at 768 px 2.0, DINOv3 specialist at 768 px 5.3 (flip TTA 2.7), FOCAL v5 0.9.
+- `sid-cross-eval --samples-per-dataset N` on a dataset **without a `dataset` column** (AutoSplice) keeps N images in
+  total, not the whole set. Leave the flag out there (`probe_cache.py`: `--per-dataset 100000 --dev-per-dataset 0`).
+- To score a new set with routers fitted on MVSS-v1, copy the MVSS-v1 `gt_dev.npz` / `prob_*_dev.npz` next to the new
+  set's `*_eval.npz` and run `probe_fuse.py` there.
+- `sid-cross-eval` rebuilds a model from the checkpoint's embedded config: `--override` cannot set `input_size`. Save a
+  checkpoint copy with it recorded.

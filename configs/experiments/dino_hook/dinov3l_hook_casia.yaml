@@ -1,0 +1,42 @@
+# The model's original recipe: CASIA-v2.0 only, BCE + 20 x boundary BCE (scripts/train_specialist.py).
+project:
+  name: "dinov3l_hook_casia"
+  seed: 42
+  device: "auto"
+
+data:
+  image_size: [512, 512]
+  batch_size: 8
+  num_workers: 11
+  dedup_hamming: 10            # CASIA-v2.0 train overlaps the benchmark's CASIA_V2 images
+  sources:
+    - {name: casia2, repo: "KhangTruong/MVSS-train-set", pattern: "data/train-casia-v2.0-*", shards: 99, weight: 1.0}
+
+model:
+  name: "dino_hook"
+  backbone_name: "vit_large_patch16_dinov3.lvd1689m"
+  lora_r: 64
+  lora_alpha: 128.0
+  pretrained: true
+  aux_classifier: false
+  num_classes: 2
+  in_channels: 3
+  out_channels: 1
+
+loss:
+  mask_loss_type: "bce"
+  bce_weight: 1.0
+  dice_weight: 0.0
+  pos_weight: 1.0
+  edge_weight: 20.0
+  edge_mask_width: 7
+  edge_kernel_shape: "square"
+
+training:
+  learning_rate: 0.0005
+  lora_learning_rate: 0.0005
+  weight_decay: 0.0001
+  grad_clip_norm: 5.0
+  gradient_accumulation_steps: 4
+  gradient_checkpointing: false
+  ema_decay: 0.998

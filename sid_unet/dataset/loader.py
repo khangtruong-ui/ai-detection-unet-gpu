@@ -195,7 +195,7 @@ def worker_init_fn(worker_id: int) -> None:
     from PIL import ImageFile
     ImageFile.LOAD_TRUNCATED_IMAGES = True
 
-from sid_unet.dataset.mask_utils import ensure_rgb_image, process_sample_mask, check_image_mask_mismatch, is_mask_provided
+from sid_unet.dataset.mask_utils import ensure_rgb_image, process_sample_mask, check_image_mask_mismatch, is_mask_provided, pad_mask_like_image
 from sid_unet.dataset.transforms import get_transforms, JointCompose
 
 
@@ -620,6 +620,8 @@ def process_raw_sample(
 
     # 1. Convert to RGB PIL Image
     pil_image = ensure_rgb_image(raw_img)
+    if raw_mask is not None:
+        raw_mask = pad_mask_like_image(pil_image, raw_mask)
 
     # 2. Synthesize / extract mask based on label & provided mask
     mask_arr = process_sample_mask(

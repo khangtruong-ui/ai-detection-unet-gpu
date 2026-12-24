@@ -2780,7 +2780,7 @@ sid-cross-eval \
 ```
 
 > [!TIP]
-> **Cross-Evaluation Configurations**: Pre-configured evaluation benchmarks in `configs/cross-eval/` target specific validation distributions, including `MVSS-v1-protocol.yaml` (`KhangTruong/Tampered-Images-Combined-Dataset-Fake`), `coco-inpainted.yaml` (formerly `base.yaml`), `cocoglide.yaml`, `autosplice.yaml`, `casia_v2.0.yaml`, `diffseg30k.yaml`, and `open-sdid.yaml`. Legacy references to `base.yaml` are transparently resolved to `coco-inpainted.yaml`.
+> **Cross-Evaluation Configurations**: Pre-configured evaluation benchmarks in `configs/cross-eval/` target specific validation distributions, including `MVSS-v1-protocol.yaml` (`KhangTruong/Tampered-Images-Combined-Dataset-Fake`), `coco-inpainted.yaml` (formerly `base.yaml`), `cocoglide.yaml`, `autosplice.yaml` (384 px), `AutoSplice-MVSS-protocol.yaml` (AutoSplice under the MVSS-v1 settings), `casia_v2.0.yaml`, `diffseg30k.yaml`, and `open-sdid.yaml`. Legacy references to `base.yaml` are transparently resolved to `coco-inpainted.yaml`.
 
 > [!TIP]
 > **Per-Dataset Breakdown on Combined Benchmarks (`--dataset-filter`)**: When evaluating benchmarks with a `dataset` metadata column (such as `MVSS-v1-protocol.yaml`), `sid-cross-eval` and `sid-eval` automatically generate a **Per-Dataset Breakdown** table reporting IoU, Dice/F1, AUROC, Pixel Accuracy, Precision, Recall, Specificity, and sample count for each sub-dataset in the console and reports. To evaluate only a specific sub-dataset, pass `--dataset-filter <name>` (e.g. `--dataset-filter CASIA_V2` or `--dataset-filter CocoGlide`).

@@ -311,3 +311,32 @@ sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
 ```
 The DINOv3 weights and anything derived from them carry the DINOv3 licence. Results, the 768 px stage and the full
 commands are in `docs/focal_v6_specialist_routing.md`.
+
+### DINO-Hook: DINOv3 ViT-L + LoRA (r64) + ViT-Hook + FPN (`configs/experiments/dino_hook/`)
+
+A stronger successor of the `dino_lora` specialist: a ViT-Hook pyramid over the LoRA-adapted DINOv3 and an FPN
+decoder at 1/4 resolution (`sid_unet/models/dino_hook.py`, `model.name: dino_hook`).
+
+| Config | Data | Loss |
+|---|---|---|
+| `dinov3l_hook_casia.yaml` | CASIA-v2.0 only (the model's original recipe) | BCE + 20 × boundary BCE |
+| `dinov3l_hook_mix.yaml` | broad tamper mix | BCE (pos. weight 1.5) + Dice |
+
+```bash
+pip install -e ".[dino]"
+python scripts/train_specialist.py --config configs/experiments/dino_hook/dinov3l_hook_mix.yaml \
+  --benchmark-dir crosstest --data-root train_src --out outputs/hook --steps 12000 --hf-repo <user>/<repo>
+# continue an interrupted run
+python scripts/train_specialist.py ... --resume outputs/hook/train_state.pt
+sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
+  --checkpoints outputs/hook/checkpoint_best.pt --precision bf16 --samples-per-dataset 120
+```
+
+Checkpoints of the original training script (`{"model": ...}`, PEFT key names) load with
+`DinoHookLocalizer.load_original_checkpoint(path)`. The DINOv3 weights and anything derived from them carry the
+DINOv3 licence.
+
+Routed variants: `routed/focal_dinov3_tta.yaml` adds flip TTA to the specialist (small gain);
+`routed/focal_dino_hook.yaml` uses the `dino_hook` checkpoint as the expert (below the specialist, see
+`docs/dino_hook_integration.md`). Routing helps on MVSS-v1 and hurts on AutoSplice
+(same document, section 6).
