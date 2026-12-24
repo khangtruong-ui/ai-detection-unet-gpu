@@ -14,12 +14,19 @@ import numpy as np
 from probe_cache import save_atomic
 
 
-def average(maps) -> np.ndarray:
-    """Mean of uint8 probability stacks, rounded back to uint8."""
-    total = np.zeros(maps[0].shape, dtype=np.float32)
-    for m in maps:
-        total += m
-    return np.round(total / len(maps)).astype(np.uint8)
+def average(maps, chunk: int = 64) -> np.ndarray:
+    """Mean of uint8 probability stacks, rounded back to uint8.
+
+    ``chunk`` images at a time: float copies of thousands of 512 px maps do not fit in a 12 GB host.
+    """
+    out = np.empty(maps[0].shape, dtype=np.uint8)
+    for start in range(0, len(out), chunk):
+        part = slice(start, start + chunk)
+        total = np.zeros(out[part].shape, dtype=np.float32)
+        for m in maps:
+            total += m[part]
+        out[part] = np.round(total / len(maps))
+    return out
 
 
 def main() -> None:
