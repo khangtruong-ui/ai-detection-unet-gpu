@@ -11,16 +11,31 @@ Two rules, both computed from label-free statistics of the two probability maps:
   ``scripts/probe_fuse.py --save-router``; take the expert when the predicted gain is positive.
 
 The feature layout matches ``scripts/probe_fuse.py`` (:func:`router_features`).
+
+Two options need the picture at its own resolution, not only the loader's 512 px image
+(``docs/zoom_redecode_and_clean_scorecard.md``); ``sid-cross-eval`` passes it as ``images_native``:
+
+* ``expert_native``: the expert reads the native picture resized to ``expert_input_size``.
+* ``zoom_factor`` > 0: after routing, the expert re-reads a window ``zoom_factor`` times the box of the
+  routed mask, cut from the native picture; the pasted result is kept only if it is more confident.
 """
 from __future__ import annotations
 
 import json
 import os
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from PIL import Image
+
+from sid_unet.models.zoom import MIN_SIDE, cut, mask_bbox, square_box
+from sid_unet.postprocessing import MaskPostProcessor
+
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
 
 N_FEATURES = 13  # six statistics per model plus their foreground agreement
 
@@ -82,6 +97,16 @@ class AveragedExpert(nn.Module):
         return torch.log(p) - torch.log1p(-p)
 
 
+def _fg_confidence(prob: torch.Tensor) -> float:
+    fg = prob >= 0.5
+    return float(prob[fg].mean()) if fg.any() else 0.0
+
+
+def _logit(p: torch.Tensor) -> torch.Tensor:
+    p = p.clamp(1e-6, 1.0 - 1e-6)
+    return torch.log(p) - torch.log1p(-p)
+
+
 class RoutedLocalizer(nn.Module):
     """Return, per image, either the primary's or the expert's ``[B, 1, H, W]`` mask logits."""
 
@@ -91,6 +116,10 @@ class RoutedLocalizer(nn.Module):
         expert: nn.Module,
         rule: str = "confidence",
         router: Optional[Mapping[str, Any]] = None,
+        native_size: int = 0,
+        expert_native: bool = False,
+        zoom_factor: float = 0.0,
+        zoom_min_side: float = MIN_SIDE,
     ) -> None:
         super().__init__()
         if rule not in ("confidence", "linear"):
@@ -109,6 +138,18 @@ class RoutedLocalizer(nn.Module):
         #: boolean ``[B]`` of the last forward, True where the expert was chosen
         self.last_choice: Optional[torch.Tensor] = None
 
+        self.expert_native, self.zoom_factor = bool(expert_native), float(zoom_factor)
+        self.zoom_min_side, self.native_size = float(zoom_min_side), int(native_size)
+        #: read by ``sid-cross-eval``: pass the pictures at their own resolution as ``images_native``
+        self.needs_native_images = self.expert_native or self.zoom_factor > 0
+        if self.needs_native_images and self.native_size <= 0:
+            raise ValueError("expert_native / zoom_factor need model.expert_input_size (the size crops are read at).")
+        #: boolean ``[B]`` of the last forward, True where the zoomed result was kept
+        self.last_zoom: Optional[torch.Tensor] = None
+        # the MVSS-v1 protocol's post-processing: the zoom window is taken around the mask it would score
+        self._post = MaskPostProcessor(min_area=64, fill_holes=True, max_hole_size=256, morphology="open_close",
+                                       morph_kernel_size=3, threshold=0.5)
+
     def choose_expert(self, primary: torch.Tensor, expert: torch.Tensor) -> torch.Tensor:
         """``[B]`` booleans from two ``[B, H, W]`` probability maps."""
         if self.rule == "confidence":
@@ -117,14 +158,63 @@ class RoutedLocalizer(nn.Module):
         design = torch.cat([z, z ** 2, torch.ones_like(z[:, :1])], dim=1)
         return design @ self.theta > 0
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def _read(self, pictures: Sequence[Image.Image], x: torch.Tensor) -> torch.Tensor:
+        """Expert probabilities ``[N, 1, native_size, native_size]`` of pictures resized like the loader's."""
+        mean = torch.tensor(IMAGENET_MEAN, device=x.device).view(1, 3, 1, 1)
+        std = torch.tensor(IMAGENET_STD, device=x.device).view(1, 3, 1, 1)
+        arr = np.stack([np.asarray(p, dtype=np.uint8) for p in pictures])
+        batch = torch.from_numpy(arr).to(x.device).permute(0, 3, 1, 2).float() / 255.0
+        batch = (batch - mean) / std
+        return torch.sigmoid(_mask_logits(self.expert(batch.to(x.dtype)), batch.shape[-2:]))
+
+    def _zoom(self, prob: torch.Tensor, pictures: Sequence[Image.Image], x: torch.Tensor) -> torch.Tensor:
+        """``[B, 1, H, W]`` routed probabilities -> the same, zoomed where that is more confident."""
+        frame = prob.shape[-1]
+        binary = (prob[:, 0] >= 0.5).to(torch.uint8).cpu().numpy()
+        coarse, _ = self._post.process_batch_binary_np(binary[:, None], collect_stats=False)
+        todo, boxes = [], []
+        for i in range(len(pictures)):
+            mask = coarse[i, 0].astype(bool)
+            if mask.any():
+                todo.append(i)
+                boxes.append(square_box(*mask_bbox(mask), self.zoom_factor, self.zoom_min_side, frame))
+        kept = torch.zeros(len(pictures), dtype=torch.bool)
+        if not todo:
+            self.last_zoom = kept
+            return prob
+        crops = self._read(
+            [cut(pictures[i], box, self.native_size, frame) for i, box in zip(todo, boxes)], x).float()
+        out = prob.clone()
+        for crop, i, (x0, y0, side) in zip(crops, todo, boxes):
+            pasted = prob[i, 0].clone()
+            pasted[y0:y0 + side, x0:x0 + side] = F.interpolate(
+                crop[None], size=(side, side), mode="bilinear", align_corners=False)[0, 0]
+            if _fg_confidence(pasted) > _fg_confidence(prob[i, 0]):
+                out[i, 0], kept[i] = pasted, True
+        self.last_zoom = kept
+        return out
+
+    def forward(self, x: torch.Tensor, images_native: Optional[Sequence[Image.Image]] = None) -> torch.Tensor:
         size = x.shape[-2:]
+        if self.needs_native_images:
+            if images_native is None:
+                raise ValueError("this routed model reads pictures at their own resolution (expert_native / "
+                                 "zoom_factor); only sid-cross-eval passes them, as `images_native`.")
+            if len(images_native) != x.shape[0] or size[0] != size[1]:
+                raise ValueError("images_native needs one picture per image and a square input frame.")
         a = _mask_logits(self.primary(x), size)
-        b = _mask_logits(self.expert(x), size)
+        if self.expert_native:
+            p = self._read([cut(im, (0, 0, size[0]), self.native_size, size[0]) for im in images_native], x)
+            b = _logit(F.interpolate(p.float(), size=size, mode="bilinear", align_corners=False))
+        else:
+            b = _mask_logits(self.expert(x), size)
         with torch.autocast(device_type=x.device.type, enabled=False):
             use = self.choose_expert(torch.sigmoid(a[:, 0]), torch.sigmoid(b[:, 0]))
         self.last_choice = use.detach()
-        return torch.where(use[:, None, None, None], b, a)
+        chosen = torch.where(use[:, None, None, None], b, a)
+        if self.zoom_factor > 0:
+            chosen = _logit(self._zoom(torch.sigmoid(chosen.float()), images_native, x))
+        return chosen
 
 
 def _load_expert(spec, input_size) -> nn.Module:
@@ -172,4 +262,10 @@ def build_routed(model_cfg: Mapping[str, Any]) -> RoutedLocalizer:
             raise FileNotFoundError(f"rule='linear' needs model.router_path, got {path!r}.")
         with open(str(path)) as handle:
             router = json.load(handle)
-    return RoutedLocalizer(primary, expert, rule=rule, router=router)
+    return RoutedLocalizer(
+        primary, expert, rule=rule, router=router,
+        native_size=int(size or 0),
+        expert_native=bool(model_cfg.get("expert_native", False)),
+        zoom_factor=float(model_cfg.get("zoom_factor", 0.0) or 0.0),
+        zoom_min_side=float(model_cfg.get("zoom_min_side", MIN_SIDE)),
+    )

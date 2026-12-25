@@ -681,6 +681,8 @@ def eval_single_batch(
                 new_batch["f_r"] = batch["f_r"][idx_tensor]
             if "gap_r" in batch and isinstance(batch["gap_r"], torch.Tensor):
                 new_batch["gap_r"] = batch["gap_r"][idx_tensor]
+            if "image_native" in batch:
+                new_batch["image_native"] = [batch["image_native"][i] for i in keep_indices]
             batch = new_batch
 
     images = batch["image"].to(device, non_blocking=True)
@@ -697,6 +699,8 @@ def eval_single_batch(
         model_kwargs["f_r"] = batch["gap_r"].to(device, non_blocking=True)
     if "img_id" in batch:
         model_kwargs["img_ids"] = batch["img_id"]
+    if "image_native" in batch:
+        model_kwargs["images_native"] = batch["image_native"]
 
     if model_kwargs:
         try:
@@ -946,6 +950,19 @@ def evaluate_checkpoint_on_config(
     if use_data_parallel and target_device_ids:
         device = torch.device(f"cuda:{target_device_ids[0]}")
 
+    # Models that read pictures at their own resolution get them from the loader. The list cannot be
+    # scattered by DataParallel, and the batch-size probe cannot make one up.
+    needs_native = bool(getattr(model, "needs_native_images", False))
+    if needs_native:
+        eval_config.data.native_images = True
+        use_data_parallel, target_device_ids = False, None
+        if is_auto_batch_size_config(eval_config):
+            eval_config.data.batch_size = 4
+            eval_config.data.base_batch_size = 4
+            eval_config.data._auto_infer_batch_size = False
+        logging.getLogger("SID_CrossEval").info(
+            f"Model reads native-resolution pictures: one device, batch_size={eval_config.data.batch_size}.")
+
     refiner = None
     if segment:
         refiner = get_sam_refiner(segment, device=device, threshold=threshold)
@@ -986,7 +1003,7 @@ def evaluate_checkpoint_on_config(
     loss_fn = build_loss(eval_config).to(device)
 
     auto_bs_inferred = False
-    if is_auto_batch_size_config(eval_config):
+    if is_auto_batch_size_config(eval_config) and not needs_native:
         img_size = tuple(eval_config.data.get("image_size", [256, 256]))
         raw_m = getattr(model, "module", model)
         in_ch = int(getattr(raw_m, "in_channels", ckpt_config.model.get("in_channels", 3)))

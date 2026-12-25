@@ -35,27 +35,10 @@ import torch
 from PIL import Image
 from scipy import ndimage
 
+from sid_unet.models.zoom import FRAME, MIN_SIDE, Box, cut, mask_bbox, square_box
 from sid_unet.postprocessing import MaskPostProcessor
 
-FRAME = 512
-MIN_SIDE = 0.25  # never zoom more than 4x
 TILE_SIDE = 0.6
-Box = Tuple[int, int, int]  # x0, y0, side in the FRAME x FRAME evaluation frame
-
-
-def square_box(x0: float, y0: float, x1: float, y1: float, factor: float, min_side: float = MIN_SIDE) -> Box:
-    """Square (in normalised coordinates) box ``factor`` times the given one, kept inside the image."""
-    side = float(np.clip(max(x1 - x0, y1 - y0) * factor, min_side, 1.0))
-    left = float(np.clip((x0 + x1) / 2 - side / 2, 0.0, 1.0 - side))
-    top = float(np.clip((y0 + y1) / 2 - side / 2, 0.0, 1.0 - side))
-    px = int(np.ceil(side * FRAME))
-    return min(int(left * FRAME), FRAME - px), min(int(top * FRAME), FRAME - px), px
-
-
-def mask_bbox(mask: np.ndarray) -> Tuple[float, float, float, float]:
-    ys, xs = np.nonzero(mask)
-    h, w = mask.shape
-    return xs.min() / w, ys.min() / h, (xs.max() + 1) / w, (ys.max() + 1) / h
 
 
 def component_boxes(mask: np.ndarray, factor: float, top: int = 3) -> List[Box]:
@@ -124,10 +107,7 @@ def protocol_postprocessor() -> MaskPostProcessor:
 
 def crop_image(native: Image.Image, frame: Image.Image, box: Box, size: int, low: bool) -> Image.Image:
     """``box`` of the picture, resized to ``size``; cut from the native file unless ``low``."""
-    src = frame if low else native
-    x0, y0, side = box
-    sx, sy = src.width / FRAME, src.height / FRAME
-    return src.resize((size, size), Image.BILINEAR, box=(x0 * sx, y0 * sy, (x0 + side) * sx, (y0 + side) * sy))
+    return cut(frame if low else native, box, size)
 
 
 def pack(records: List[Tuple[int, Box, np.ndarray]]) -> Dict[str, np.ndarray]:
