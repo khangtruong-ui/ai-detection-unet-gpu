@@ -157,3 +157,14 @@ python scripts/train_specialist.py --config configs/experiments/dino_lora/dinov3
 python scripts/zoom_probe.py --probes $H --data-dir crosstest --sets dev eval --out zoom_ft --schemes full u2 \
   --model hf://KhangTruong/zoom-specialist:zoomft768/checkpoint_latest.pt
 ```
+
+The paired differences between two variants or two crop decoders come from the `per_image_iou` lists that
+`zoom_fuse.py --out` writes (tampered images only, in the order of `gt_<split>.npz`); size buckets use the mask area
+from the same file:
+
+```python
+a = {r["variant"]: r for r in json.load(open("eval_results.json"))}
+d = np.array(a["post:u2:replace:conf"]["per_image_iou"]) - np.array(a["routed_full768"]["per_image_iou"])
+from probe_fuse import paired_ci   # scripts/; bootstrap 95 % CI
+print(d.mean(), paired_ci(d))
+```
