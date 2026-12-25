@@ -118,10 +118,63 @@ Caveats: clean and tampered images come from different sources and resolutions, 
 optimistic; "authentic" web photographs may have been retouched (FiveK is the camera-original subset); FiveK originals
 are WebP, DIV2K PNG.
 
+## End to end with `sid-cross-eval`
+
+The tables above are offline, from cached maps. To run the two changes for real, `routed` gained
+`model.expert_native` and `model.zoom_factor` (both off by default), and the eval loader and `sid-cross-eval` pass the
+pictures at their own resolution to models that ask (`data.native_images`, one GPU, batch 4).
+
+**Parity** (`scripts/zoom_parity.py`, 60 eval images, end to end against offline per-image IoU):
+
+| System | End to end | Offline | Mean abs. difference | Images off by > 0.02 |
+|---|---:|---:|---:|---:|
+| current | 0.6529 | 0.6523 | 0.0023 | 0 |
+| native 768 | 0.6658 | 0.6651 | 0.0023 | 1 |
+| zoom x2 | 0.6712 | 0.6715 | 0.0071 | 3 |
+
+**`sid-cross-eval`, MVSS-v1 protocol, 40 images per sub-dataset (560), T4, fp16:**
+
+| System (`configs/experiments/routed/`) | IoU [95 % CI] | F1 | AUROC |
+|---|---|---:|---:|
+| current (`focal_dinov3_tta`) | 0.7056 [0.680, 0.731] | 0.7742 | 0.9389 |
+| native 768 (`focal_dinov3_native`) | 0.7164 [0.691, 0.742] | 0.7842 | 0.9412 |
+| zoom x2 (`focal_dinov3_zoom`) | 0.7192 [0.694, 0.745] | 0.7848 | 0.9395 |
+
+The order agrees with the offline result, with smaller gains (+0.011 and +0.014 against +0.016 and +0.018 on 1,660).
+**This run alone does not separate the systems:** the intervals are unpaired, about +/-0.025 wide, and overlap; the
+paired evidence is the offline one above.
+
+| Sub-dataset (40 each) | current | native 768 | zoom x2 |
+|---|---:|---:|---:|
+| CASIA_V1 | 0.870 | 0.868 | 0.871 |
+| CASIA_V2 | 0.895 | 0.892 | 0.901 |
+| COCO_Inpaint | 0.492 | 0.489 | 0.507 |
+| CocoGlide | 0.834 | 0.826 | 0.831 |
+| Columbia_Gray | 0.945 | 0.945 | 0.945 |
+| Coverage | 0.728 | 0.727 | 0.721 |
+| HiFi_IFDL | 0.255 | 0.255 | 0.224 |
+| IMD2020 | 0.667 | 0.709 | 0.709 |
+| IMD2020_RealLife | 0.631 | 0.642 | 0.638 |
+| NIST16 | 0.644 | 0.660 | 0.674 |
+| OpenSDID_Flux.1 | 0.771 | 0.794 | 0.809 |
+| OpenSDID_SD1.5 | 0.721 | 0.749 | 0.759 |
+| OpenSDID_SDXL | 0.694 | 0.714 | 0.712 |
+| SAGI-D | 0.732 | 0.760 | 0.768 |
+
+```bash
+sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
+  --model-configs configs/experiments/routed/focal_dinov3_tta.yaml \
+    configs/experiments/routed/focal_dinov3_native.yaml configs/experiments/routed/focal_dinov3_zoom.yaml \
+  --samples-per-dataset 40 --override data.dataset_name=crosstest --no-detach --force
+```
+
+Reports: `evaluation/cross_eval_40/` of `KhangTruong/zoom-specialist`. The clean-image rate of D2 was not re-measured
+end to end.
+
 ## What this suggests next
 
-1. **Feed the specialist the native image.** +0.016 on eval, no training. `sid-cross-eval` hands models the 512 px
-   loader image, so this needs the loader to pass a larger one (ground truth kept at 512). Not implemented here.
+1. **Feed the specialist the native image.** +0.016 on eval, no training: `focal_dinov3_native.yaml`. Worth making
+   the default routed config after a full 1,660-image `sid-cross-eval`.
 2. **Image-level gate** trained on real images, scored with the table above.
 3. Zoom only where the edit is small; the x3 no-gate form is worth a pre-registered retry.
 
