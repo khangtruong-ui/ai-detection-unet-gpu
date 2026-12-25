@@ -203,3 +203,33 @@ def test_augment_is_unchanged_without_zoom():
         a = train_specialist.augment(Image.fromarray(arr), Image.fromarray(mask), 64, random.Random(seed))
         b = train_specialist.augment(Image.fromarray(arr), Image.fromarray(mask), 64, random.Random(seed), 0.0)
         assert np.array_equal(np.asarray(a[0]), np.asarray(b[0])) and np.array_equal(np.asarray(a[1]), np.asarray(b[1]))
+
+
+def test_clean_report_on_synthetic_maps(tmp_path):
+    import json
+
+    import clean_report
+
+    def cache(folder, truth, v5, spec):
+        folder.mkdir()
+        rows = np.arange(len(truth))
+        np.savez(folder / "gt_eval.npz", gt=np.packbits(truth, axis=None), shape=truth.shape,
+                 dataset=np.array(["a"] * len(truth)), row=rows)
+        for name, p in (("v5", v5), ("up768tta", spec)):
+            np.savez(folder / f"prob_{name}_eval.npz", prob=p, row=rows)
+
+    empty = np.zeros((2, FRAME, FRAME), bool)
+    square = empty.copy()
+    square[:, 100:200, 100:200] = True
+    lit = (square * 250).astype(np.uint8)
+    dim = np.zeros_like(lit)
+    dim[0, :50, :50] = 140  # one clean image gets a weak region
+    cache(tmp_path / "clean", empty, dim, dim)
+    cache(tmp_path / "bad", square, lit, lit)
+    clean_report.main(["--clean", str(tmp_path / "clean"), "--tampered", str(tmp_path / "bad"),
+                       "--tampered-set", "eval", "--out", str(tmp_path / "r.json")])
+    report = json.loads((tmp_path / "r.json").read_text())
+    assert report["routed"]["clean"]["all"]["share_with_region"] == 0.5
+    assert report["routed"]["tampered_iou"] > 0.95
+    assert report["routed"]["auroc"]["top1pct"] == 1.0
+    assert report["routed"]["gate_specialist"]["0.05"]["clean_flagged"] == 0.0

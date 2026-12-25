@@ -59,9 +59,11 @@ def collect(probes: str, split: str, zoom: Optional[str], variants: Sequence[str
     post = protocol_postprocessor()
     names = ["v5", "specialist", "routed", *variants]
     out = {n: {k: [] for k in (*SCORES, "iou")} for n in names}
+    took_primary = []  # images on which the router returns FOCAL
     for i in range(len(gt)):
         a, b = probs[primary][i] / 255.0, probs[expert][i] / 255.0
         maps = {"primary": a, "expert": b, "routed": routed_map(a, b)}
+        took_primary.append(maps["routed"] is a)
         here = {k: v.get(i, []) for k, v in crops.items()}
         for name in names:
             p = {"v5": a, "specialist": b, "routed": maps["routed"]}.get(name)
@@ -71,7 +73,9 @@ def collect(probes: str, split: str, zoom: Optional[str], variants: Sequence[str
                 out[name][k].append(v)
             if with_iou:
                 out[name]["iou"].append(score(p, gt[i], post)["iou"])
-    return {n: {k: np.array(v) for k, v in d.items()} for n, d in out.items()}, datasets
+    out = {n: {k: np.array(v) for k, v in d.items()} for n, d in out.items()}
+    out["routed"]["took_primary"] = np.array(took_primary)
+    return out, datasets
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
@@ -105,6 +109,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 "n": int(sel.sum()), "share_with_region": float((area > 0).mean()), "mean_area": float(area.mean()),
                 "median_area_when_flagged": float(np.median(area[area > 0])) if (area > 0).any() else 0.0,
                 "share_area_over_1pct": float((area > 0.01).mean())}
+        if "took_primary" in c:
+            entry["router_takes_primary"] = {"clean": float(c["took_primary"].mean()),
+                                             "tampered": float(t["took_primary"].mean())}
+        # the same gate driven by the specialist's score, whichever system draws the mask
+        for fpr in args.target_fpr:
+            tau = float(np.quantile(clean["specialist"]["top1pct"], 1 - fpr, method="higher"))
+            keep_t = tampered["specialist"]["top1pct"] > tau
+            keep_c = clean["specialist"]["top1pct"] > tau
+            entry.setdefault("gate_specialist", {})[f"{fpr:g}"] = {
+                "threshold": tau, "clean_flagged": float((keep_c & flagged).mean()),
+                "tampered_kept": float(keep_t.mean()), "tampered_iou": float(np.where(keep_t, t["iou"], 0.0).mean())}
         entry["tampered_share_with_region"] = float((t["area"] > 0).mean())
         entry["tampered_iou"] = float(t["iou"].mean())
         for key in SCORES:
@@ -132,6 +147,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         for fpr, g in e["gate"][best].items():
             print(f"  gate on {best} at clean rate <= {float(fpr):.0%}: tampered kept {g['tampered_kept']:.1%}, "
                   f"iou {g['tampered_iou']:.4f}")
+        for fpr, g in e["gate_specialist"].items():
+            print(f"  gate on specialist top1pct at {float(fpr):.0%}: clean flagged {g['clean_flagged']:.1%}, "
+                  f"tampered kept {g['tampered_kept']:.1%}, iou {g['tampered_iou']:.4f}")
+        if "router_takes_primary" in e:
+            r = e["router_takes_primary"]
+            print(f"  router returns FOCAL on {r['clean']:.1%} of clean and {r['tampered']:.1%} of tampered images")
     if args.out:
         with open(args.out, "w") as f:
             json.dump(report, f, indent=1)

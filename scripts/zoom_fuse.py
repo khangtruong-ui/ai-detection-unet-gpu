@@ -169,6 +169,8 @@ def summarise(rows: List[Dict], gt: np.ndarray, datasets: np.ndarray, name: str)
                 "delta_ci95": list(paired_ci(delta[sel]))}
     out["per_dataset_iou"] = {str(d): float(iou[pos & (datasets == d)].mean())
                               for d in np.unique(datasets) if (pos & (datasets == d)).any()}
+    # kept so that two runs (e.g. two crop decoders) can be compared image by image
+    out["per_image_iou"] = [round(float(v), 6) for v in iou[pos]]
     return out
 
 

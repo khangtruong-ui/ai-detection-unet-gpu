@@ -1,6 +1,7 @@
 # After the plateau: where to look next (2026-12-24)
 
-Proposals only. Nothing below was trained or run on a GPU. The measurements come from cached probability maps
+Proposals only, as written before any of them was run (D1 and D2 have since been run:
+[results](../zoom_redecode_and_clean_scorecard.md)). Nothing below was trained or run on a GPU. The measurements come from cached probability maps
 (`KhangTruong/dino-hook-localizer`, `evaluation/probes/*_dev.npz`).
 
 ## Short version
