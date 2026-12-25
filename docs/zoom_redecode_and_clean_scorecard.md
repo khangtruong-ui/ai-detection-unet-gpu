@@ -171,6 +171,31 @@ sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
 Reports: `evaluation/cross_eval_40/` of `KhangTruong/zoom-specialist`. The clean-image rate of D2 was not re-measured
 end to end.
 
+### AutoSplice
+
+The zoom config on all 3,621 images of [`KhangTruong/AutoSplice`](https://huggingface.co/datasets/KhangTruong/AutoSplice)
+(DALL-E 2 edits, not part of MVSS-v1), `sid-cross-eval` with `AutoSplice-MVSS-protocol.yaml`, T4, fp16. The other rows
+are from [dino_hook_integration.md](dino_hook_integration.md) section 4, scored offline from cached maps.
+
+| System | IoU | F1 | How |
+|---|---|---:|---|
+| specialist alone, flip TTA | 0.7577 | | offline |
+| **routed + zoom x2** | 0.7360 [95 % CI 0.729-0.743] | 0.8279 | `sid-cross-eval` (AUROC 0.9440) |
+| routed (current) | 0.7293 | 0.8228 | offline |
+
+* Zoom is **+0.007** over the current routed system. The two were not scored by the same tool and no paired test was
+  run, so treat it as about level.
+* **Routing still hurts here:** the specialist alone is 0.022 ahead of the zoom system.
+* The images are small (long side, median 384 px in a sample of 150, at most about 620), so zoom has almost no extra
+  detail to read.
+
+Reports: `evaluation/cross_eval_autosplice/` of `KhangTruong/zoom-specialist`.
+
+```bash
+sid-cross-eval --cross-configs configs/cross-eval/AutoSplice-MVSS-protocol.yaml \
+  --model-configs configs/experiments/routed/focal_dinov3_zoom.yaml --no-detach   # no --samples-per-dataset
+```
+
 ## What this suggests next
 
 1. **Feed the specialist the native image.** +0.016 on eval, no training: `focal_dinov3_native.yaml`. Worth making
