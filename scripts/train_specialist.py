@@ -170,9 +170,36 @@ def row_to_pair(row: Dict, src: Dict, rng: random.Random):
     return image, mask.point(lambda p: 255 if p >= 128 else 0)
 
 
-def augment(image: Image.Image, mask: Image.Image, size: int, rng: random.Random):
+def zoom_window(mask: np.ndarray, rng: random.Random, factors=(1.5, 3.0), min_side: float = 0.25):
+    """``(x0, y0, side)`` of a square window in normalised coordinates, as ``zoom_probe.py`` cuts at test time.
+
+    With an edit: ``factors`` times its bounding box, off-centre but containing it. Without one (authentic
+    picture): any window, so that crops of clean images are learnt to be clean.
+    """
+    if not mask.any():
+        side = rng.uniform(min_side, 1.0)
+        return rng.uniform(0.0, 1.0 - side), rng.uniform(0.0, 1.0 - side), side
+    ys, xs = np.nonzero(mask)
+    h, w = mask.shape
+    spans = ((xs.min() / w, (xs.max() + 1) / w), (ys.min() / h, (ys.max() + 1) / h))
+    edit = max(hi - lo for lo, hi in spans)
+    side = min(1.0, max(min_side, edit, edit * rng.uniform(*factors)))
+    corner = []
+    for lo, hi in spans:
+        start = (lo + hi - side) / 2 + rng.uniform(-0.25, 0.25) * edit
+        start = min(max(start, hi - side), lo)  # keep the edit inside the window,
+        corner.append(min(max(start, 0.0), 1.0 - side))  # and the window inside the picture
+    return corner[0], corner[1], side
+
+
+def augment(image: Image.Image, mask: Image.Image, size: int, rng: random.Random, zoom_prob: float = 0.0):
     w, h = image.size
-    if rng.random() < 0.5 and min(w, h) >= 256:  # random crop, keeping some edited pixels
+    if zoom_prob and rng.random() < zoom_prob:
+        x0, y0, side = zoom_window(np.asarray(mask), rng)
+        box = (int(x0 * w), int(y0 * h), max(int(x0 * w) + 1, round((x0 + side) * w)),
+               max(int(y0 * h) + 1, round((y0 + side) * h)))
+        image, mask = image.crop(box), mask.crop(box)
+    elif rng.random() < 0.5 and min(w, h) >= 256:  # random crop, keeping some edited pixels
         m = np.asarray(mask)
         for _ in range(8):
             s = rng.uniform(0.5, 1.0)
@@ -213,8 +240,10 @@ def to_tensors(image: Image.Image, mask: Image.Image):
 class MixStream(IterableDataset):
     """Endless stream drawing each item from a source chosen with probability ``weight``."""
 
-    def __init__(self, sources: List[Dict], bench: np.ndarray, size: int, hamming: int, seed: int) -> None:
+    def __init__(self, sources: List[Dict], bench: np.ndarray, size: int, hamming: int, seed: int,
+                 zoom_prob: float = 0.0) -> None:
         self.sources, self.bench, self.size, self.hamming, self.seed = sources, bench, size, hamming, seed
+        self.zoom_prob = zoom_prob
 
     def _rows(self, src: Dict, worker: int, rng: random.Random):
         files = list(src["train_files"])
@@ -251,7 +280,7 @@ class MixStream(IterableDataset):
                     diff = np.bitwise_xor(self.bench, np.uint64(dhash(pair[0])))
                     if int(np.bitwise_count(diff).min()) <= int(self.sources[i].get("dedup_hamming", self.hamming)):
                         continue
-                yield to_tensors(*augment(*pair, self.size, rng))
+                yield to_tensors(*augment(*pair, self.size, rng, self.zoom_prob))
             except (OSError, ValueError):  # corrupt image
                 continue
 
@@ -434,7 +463,8 @@ def main() -> None:
     batch_size = int(data["batch_size"])
 
     loader = DataLoader(
-        MixStream(sources, bench, size, int(data.get("dedup_hamming", 2)), seed),
+        MixStream(sources, bench, size, int(data.get("dedup_hamming", 2)), seed,
+                  zoom_prob=float(data.get("zoom_crop_prob", 0.0))),
         batch_size=batch_size, num_workers=int(data.get("num_workers", 10)),
         pin_memory=True, prefetch_factor=4, persistent_workers=True,
     )
