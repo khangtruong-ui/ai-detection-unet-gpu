@@ -14,6 +14,12 @@ This document provides repository context, operating rules, workflows, and hardw
 > - `.agents/skills/hf-hub-ops/SKILL.md` — Hugging Face `hf` CLI: login, repos, upload/download, credits, cache cleanup.
 > - `.agents/skills/gpu-capacity-wait/SKILL.md` — Crowded Colab/Kaggle runtimes: prepare first, retry safely, queue enough useful work per session.
 > - `.agents/skills/skill-authoring/SKILL.md` — Agents write or update skills while coding and push them with the PR.
+> - `.agents/skills/research-intelligence/SKILL.md` — Discover research opportunities across papers, repos, issues, and adjacent fields (inference-only by default, verified citations/dates).
+> - `.agents/skills/paper-code-investigation/SKILL.md` — Verify papers against official code, forks, commit history, weights, licenses, provenance, and omitted details.
+> - `.agents/skills/hypothesis-generation/SKILL.md` — Generate multiple competing, falsifiable hypotheses (including artifact/null rivals) from evidence and contradictions.
+> - `.agents/skills/experimental-design/SKILL.md` — Design cost-tiered experiments (CPU/synthetic before GPU) with controls, baselines, ablations, and approval gates.
+> - `.agents/skills/benchmark-audit/SKILL.md` — Audit dataset integrity, leakage, preprocessing, metrics, empty-mask handling, threshold sensitivity, and authentic-image FPR.
+> - `.agents/skills/failure-analysis/SKILL.md` — Convert misses, FPs/FNs, boundary errors, and classical-transform sensitivity into structured failure taxonomies and tests.
 >
 > **Compatibility**: `.claude/skills` is a symlink to `.agents/skills`, so Claude Code (which reads `.claude/skills/`) and Antigravity share one copy. Add new skills under `.agents/skills/` only. Any agent that updates a skill updates it for both.
 
