@@ -5,6 +5,7 @@ This document provides repository context, operating rules, workflows, and hardw
 > **Workspace Skills**: Detailed step-by-step runbooks live under `.agents/skills/`:
 > - `.agents/skills/research-experiment/SKILL.md` — Autonomous research loop, time-budgeting (5–10h), learnability probes, Hugging Face checkpoint repo creation & sync, cross-eval, PR reporting, and delayed cloud instance shutdown (Colab / Kaggle).
 > - `.agents/skills/gpu-ops-and-debugging/SKILL.md` — Kaggle/Colab GPU setup (`nvidia-smi` fix), monitoring & fixing erratic 0%/100% GPU utilization, multi-GPU DDP/DataParallel, and precision gotchas.
+> - `.agents/skills/research-brainstorm/SKILL.md` — When a research path stalls: diagnose where the error is, propose varied directions with kill tests, open a docs-only draft PR.
 > - `.agents/skills/testing-and-pr-workflow/SKILL.md` — Long-running test management (4–5 min/test, timeouts, hang triage), PR reuse policy, adding dependencies, and owner-owned vs. third-party upstream bug handling.
 > - `.agents/skills/model-and-dataflow-dev/SKILL.md` — Integrating models from papers and modifying dataset/data-flow pipelines.
 > - `.agents/skills/session-start-sync/SKILL.md` — **Run first every session**: pull outdated `main`, check out the open PR, keep skills shared between agents (`scripts/sync.sh`).

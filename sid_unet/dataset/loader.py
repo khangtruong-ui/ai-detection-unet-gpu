@@ -595,6 +595,7 @@ def process_raw_sample(
     sample: Dict[str, Any],
     transform: Optional[JointCompose],
     target_image_size: Tuple[int, int] = (256, 256),
+    keep_native: bool = False,
 ) -> Dict[str, Any]:
     """
     Process a single raw sample from datasets such as KhangTruong/IMD2020 or saberzl/SID_Set into model tensors.
@@ -670,7 +671,7 @@ def process_raw_sample(
     )
     raw_method = sample.get("method", None)
 
-    return {
+    out = {
         "image": img_tensor,           # (3, H, W)
         "mask": mask_tensor,           # (1, H, W)
         "label": torch.tensor(label, dtype=torch.long), # Scalar label (0, 1, 2)
@@ -678,6 +679,17 @@ def process_raw_sample(
         "dataset": str(raw_dataset) if raw_dataset is not None else "",
         "method": str(raw_method) if raw_method is not None else "",
     }
+    if keep_native:  # the untouched RGB picture, for models that read it at its own resolution
+        out["image_native"] = pil_image
+    return out
+
+
+def collate_keeping_native(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The loader's usual collate, with the variable-sized ``image_native`` pictures left in a list."""
+    native = [s["image_native"] for s in samples]
+    batch = pdl.default_collate([{k: v for k, v in s.items() if k != "image_native"} for s in samples])
+    batch["image_native"] = native
+    return batch
 
 
 def resolve_sample_limit(
@@ -1315,8 +1327,10 @@ class SIDMapDataset(Dataset):
         max_cached_row_groups: int = 2,
         samples_per_dataset: Optional[int] = None,
         seed: int = 42,
+        keep_native: bool = False,
     ):
         super().__init__()
+        self.keep_native = bool(keep_native)
         self.dataset_name = dataset_name
         self.requested_split = split
         self.transform = transform
@@ -1433,6 +1447,7 @@ class SIDMapDataset(Dataset):
                 raw_sample,
                 transform=self.transform,
                 target_image_size=self.target_image_size,
+                keep_native=self.keep_native,
             )
             sample_dict["sample_idx"] = idx
             return sample_dict
@@ -1452,6 +1467,7 @@ class SIDMapDataset(Dataset):
             raw_sample,
             transform=self.transform,
             target_image_size=self.target_image_size,
+            keep_native=self.keep_native,
         )
         sample_dict["sample_idx"] = idx
         return sample_dict
@@ -1939,8 +1955,13 @@ def create_eval_dataloader(
     samples_per_dataset_cfg = config.data.get("samples_per_dataset", None)
     samples_per_dataset = int(samples_per_dataset_cfg) if (samples_per_dataset_cfg is not None and int(samples_per_dataset_cfg) > 0) else None
 
+    native = bool(config.data.get("native_images", False))
+    if native and not (use_parquet_loader and _HAS_PARQUET_LOADER and PDLDataLoader is not None):
+        raise ValueError("data.native_images needs the parquet-dataset-loader path (data.use_parquet_loader).")
+
     if use_parquet_loader and _HAS_PARQUET_LOADER and PDLDataLoader is not None:
         eval_dataset = SIDMapDataset(
+            keep_native=native,
             dataset_name=dataset_name,
             split=eval_split,
             transform=transform,
@@ -1973,6 +1994,7 @@ def create_eval_dataloader(
             worker_type="thread",
             prefetch_factor=eval_prefetch_factor,
             timeout=dataloader_timeout,
+            **({"collate_fn": collate_keeping_native} if native else {}),
         )
 
     if streaming:

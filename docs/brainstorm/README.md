@@ -1,0 +1,30 @@
+# Brainstorm notes and research ledger
+
+Procedure: `.agents/skills/research-brainstorm/SKILL.md`. Each dated note here is a set of proposals, not results.
+
+| Note | Trigger |
+|---|---|
+| [2026-12-24, after the plateau](2026-12-24-after-the-plateau.md) | `dino_hook` did not beat the specialist |
+
+## Ledger: paths already tried
+
+MVSS-v1 protocol, mean IoU. The benchmark was repaired twice along the way, so numbers from different rows are
+not always on the same images or ground truth.
+
+| Lever | What was tried | Outcome | Conditions that limit the conclusion |
+|---|---|---|---|
+| Adapt FOCAL's head to CASIA (PR 24 to 40) | adapters, refiners, PEFT, anchoring, native 1024 px | 0.350 to 0.447, small steps | mostly single-domain training data |
+| Broader data for FOCAL's head (v5, PR 42) | diverse mix, LR sweep, HRNet/ViT unfreezing, decoder, weight soups | 0.446; eight variants 0.405 to 0.451. **Closed** | 3,000 to 9,000 rows |
+| DetectiveSAMv2 adapted to CASIA (PR 33) | L2-SP + WiSE-FT | probe 0.244 to 0.280 | older benchmark, different sample |
+| Route FOCAL against downloaded experts | MaskCLIP, TruFor-DiffusionPrint | 0.505 | experts used as released |
+| **New specialist on broad data (PR 44)** | DINOv3 ViT-L + LoRA, 16,000 steps | 0.638 alone, **0.689 routed**. The one large jump | training sources share generators with the benchmark |
+| Specialist screening (PR 44) | frozen ViT-L; DINOv2 ViT-B; added noise branch | 0.411; 0.377; 0.504 against 0.507 | 1,500 steps, dev; the noise branch was one high-pass design |
+| Heavier decoder (`dino_hook`, PR 46) | ViT-Hook + FPN, LoRA r64 | 0.610, below the specialist. Mean of both 0.637 | 1,500 frozen + 1,100 trainable steps on a T4; its CASIA-only recipe was **never run** |
+| Routing variants (PR 44, 46) | max, noisy-OR, mean, confidence, linear router, three-way | routing 0.69 to 0.71; three-way equals two-way. Routing **hurts** on AutoSplice (0.729 against 0.758) | routers fitted on 520 benchmark dev images |
+| Inference size and TTA (PR 46) | 768 px load, flip TTA | load at 768 against upsample: 0.652 against 0.638; flip TTA +0.004 | no tiling or crops tried |
+| Zoom and re-decode (D1, [results](../zoom_redecode_and_clean_scorecard.md)) | crops at 1.5-3x the mask box, components, tiles | replace fails (-0.059); confidence gate +0.018, but +0.003 over the native 768 px input | gain over native input only on edits under 5 % (+0.009). A 3,000-step zoom-crop fine-tune was not adopted (dev -0.005). End to end on 560 images: 0.706 current, 0.716 native, 0.719 zoom |
+| Authentic images (D2) | 1,800 FiveK / DIV2K pictures | routed marks a region on 99.7 %; a score gate costs 0.07 IoU at 10 % false alarms | one gate score family, no trained image head |
+
+Built but with no MVSS-v1 score in the repository docs: ForensicMoE v1/v2, Noise-RAG, DiffusionDiff (three versions),
+GAP-SAM, SAM3 variants, VAE fine-tune. Some have checkpoint repos on the Hub, which were **not** inspected. Check
+them before calling any of these untested.

@@ -33,6 +33,8 @@ Before launching long runs, inspect the target baseline (config, checkpoint, pap
   - Verify whether pretrained weights actually loaded (`allow_random_init: false` where expected) and whether frozen vs. trainable parameter groups match the design.
 - **Combating catastrophic forgetting**: When adapting pretrained forensic models (e.g., FOCAL, DetectiveSAMv2, MaskCLIP) to a single domain (like CASIA-v2.0), evaluate both in-domain validation and out-of-domain cross-eval early. Techniques proven in this repo include PEFT/LoRA, small bounded residual adapters, L2-SP anchor regularization, WiSE-FT weight interpolation, and balanced domain sampling.
 
+- **When the path stalls** (two gains below 0.01 IoU, or a negative result on the same lever): stop tuning and run `research-brainstorm` to choose a different lever.
+
 ## 3. Full Training, Hugging Face Checkpointing & Stopping Criteria
 
 ### Scaling Up & Stopping Criteria

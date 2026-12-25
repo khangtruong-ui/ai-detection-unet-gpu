@@ -84,3 +84,12 @@ colab stop -s sid                            # ALWAYS
   set's `*_eval.npz` and run `probe_fuse.py` there.
 - `sid-cross-eval` rebuilds a model from the checkpoint's embedded config: `--override` cannot set `input_size`. Save a
   checkpoint copy with it recorded.
+
+## Field notes (L4 zoom / clean-image session, Dec 2026)
+- While a blocking job-runner cell holds the kernel, any other `colab exec` just waits behind it. Manage the VM with
+  `colab upload` (scripts, new job files) and `colab download` (logs, results), which bypass the kernel. Start a
+  background `nvidia-smi --query-gpu=... -l 30 > gpu.csv &` from a job to see utilization.
+- A queued job that needs files from an earlier step should check them first: one missing cached map failed two jobs,
+  and only a later queued job (not the running one) could be fixed without restarting.
+- Cached probe maps are not the same set for every split: `up768tta` exists for dev only (PR 46 repo); the eval copy
+  is in `KhangTruong/zoom-specialist` under `evaluation/probes/`.
