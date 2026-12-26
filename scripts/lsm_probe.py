@@ -198,6 +198,8 @@ def train(args) -> None:
         pin_memory=True, prefetch_factor=3, persistent_workers=True,
     )
     stream = iter(loader)
+    scalers = {k: torch.amp.GradScaler("cuda", enabled=device.type == "cuda" and amp_dtype() == torch.float16,
+                                       init_scale=2.0 ** 12) for k in ARMS}
     running = {k: 0.0 for k in (*ARMS, "base")}
     history, t0 = [], time.time()
 
@@ -234,9 +236,11 @@ def train(args) -> None:
             out = F.interpolate(out.float(), size=(SIZE, SIZE), mode="bilinear", align_corners=False)
             loss = loss_fn(out, y, pos_weight=1.5)
             opts[k].zero_grad(set_to_none=True)
-            loss.backward()
+            scalers[k].scale(loss).backward()
+            scalers[k].unscale_(opts[k])
             torch.nn.utils.clip_grad_norm_(head.parameters(), 1.0)
-            opts[k].step()
+            scalers[k].step(opts[k])
+            scalers[k].update()
             scheds[k].step()
             running[k] += loss.detach()
             with torch.no_grad():

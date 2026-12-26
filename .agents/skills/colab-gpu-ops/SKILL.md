@@ -93,3 +93,14 @@ colab stop -s sid                            # ALWAYS
   and only a later queued job (not the running one) could be fixed without restarting.
 - Cached probe maps are not the same set for every split: `up768tta` exists for dev only (PR 46 repo); the eval copy
   is in `KhangTruong/zoom-specialist` under `evaluation/probes/`.
+
+## Field notes (local-statistics session, 26 Dec 2026)
+- L4 and A100 answered 503 for about 100 minutes, G4 too, H100 was rejected (no entitlement); `--gpu T4 --high-mem`
+  (8 vCPUs) worked at the first try. Fall back to it early.
+- A long blocking `colab exec` can end locally with `Connection was lost` while the kernel keeps running the cell.
+  Check the VM (`colab download` of the log, `colab usage`) before restarting anything; watch jobs through files on the
+  VM, not through the local runner's output.
+- The first `exec` after `new` can also fail that way before the code starts: confirm nothing ran, then retry.
+- `colab ssh` without `~/.ssh/id_*`: make a throwaway key (`ssh-keygen -t ed25519 -N '' -f <scratch>/vmkey`) and pass
+  `-i`. It works while the kernel is busy, so it can stop a job inside a blocking runner.
+- `hf download` needs one `--include` per pattern; further bare values are read as file names and the include is dropped.
