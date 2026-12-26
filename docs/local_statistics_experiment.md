@@ -5,8 +5,9 @@ localizer's MVSS-v1 cross-evaluation? Run on 26 December 2026 on one Colab T4 (f
 
 ## Verdict
 
-**No.** Adding the paper's statistics to the specialist gives no MVSS-v1 gain over the current routed system, and is
-slightly worse than the same head without them. The rule below failed on both counts, so the planned AutoSplice run
+**No.** Adding the paper's statistics to the specialist gives no MVSS-v1 gain over the routed system without them
+(FOCAL v5 or the specialist reading the native picture at 768 px), and is slightly worse than the same head without
+them. The rule below failed on both counts, so the planned AutoSplice run
 was not made.
 
 ## What the paper is, and what we had to adapt
@@ -35,7 +36,7 @@ with paired 95 % CIs above zero, and gain at least 0.005 IoU over `base`.
 
 | Arm | Alone IoU | Routed IoU | Routed F1 |
 |---|---:|---:|---:|
-| base (current routed system, native 768 input) | 0.6576 | 0.7084 | 0.7774 |
+| base (no head, native 768 input) | 0.6576 | 0.7084 | 0.7774 |
 | zero (head without statistics) | 0.6617 | 0.7093 | 0.7785 |
 | corr (correlation maps only) | 0.6615 | 0.7085 | 0.7777 |
 | **lsm (all statistics)** | 0.6609 | **0.7081** | 0.7771 |
