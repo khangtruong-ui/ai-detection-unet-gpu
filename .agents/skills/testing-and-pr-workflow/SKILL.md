@@ -13,6 +13,10 @@ Use this runbook for everyday software engineering tasks in `ai-detection-unet-g
 
 ## 1. Running Tests & Handling Long/Hanging Tests
 
+**Where**: on a Colab or Kaggle runtime (CPU-only is fine for CPU tests), never on the host VM (AGENTS.md §0).
+Push the branch, clone it on the runtime, install there, run `pytest` there. On the VM, stop at static checks
+(`python -m py_compile <files>`), and report tests you could not run remotely as not run.
+
 - **Expected Runtime**: Many test files in `tests/` load real or heavy PyTorch pipelines and **commonly take 4–5 minutes each**.
 - **Built-in Per-Test Timeout**: `pyproject.toml` sets `pytest-timeout` defaults:
   ```toml
@@ -63,7 +67,7 @@ Examples: `khangtruong-ui/nn-toolbox`, `khangtruong-ui/parquet-dataset-loader`, 
    git clone https://github.com/khangtruong-ui/<repo-name>.git /tmp/<repo-name>
    ```
 2. Create a descriptive fix branch in that cloned repo, fix the root cause, and add/run its unit tests.
-3. Verify the fix end-to-end against `ai-detection-unet-gpu` (e.g., editable install `pip install -e /tmp/<repo-name>` during local testing).
+3. Verify the fix end-to-end against `ai-detection-unet-gpu` (e.g., editable install `pip install -e /tmp/<repo-name>` on the remote runtime).
 4. Push the fix branch and **open a PR on that dependency repository** (or reuse an existing PR if that branch already has one).
 5. Cross-link the dependency PR URL inside the `ai-detection-unet-gpu` PR description.
 

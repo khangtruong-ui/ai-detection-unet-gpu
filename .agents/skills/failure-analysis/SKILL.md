@@ -90,7 +90,7 @@ more summary metrics.
 1. **Verify integrity first**: Rule out obvious protocol/data bugs (e.g., blank
    masks, wrong normalization, inverted polarity, upsampling mismatch, binary
    AUROC overwrite) — delegate to `benchmark-audit` if uncertain.
-2. **Stratify & inspect concrete examples**: Slice errors on CPU using cached
+2. **Stratify & inspect concrete examples**: Slice errors on a remote CPU runtime (AGENTS.md §0) using cached
    probability maps (`scripts/probe_fuse.py` or saved eval outputs) and inspect
    representative worst/borderline images (e.g., via `sid-illu` output) — do
    not reason solely from aggregate means.

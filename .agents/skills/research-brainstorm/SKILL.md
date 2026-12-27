@@ -14,7 +14,7 @@ is a separate task (`research-experiment`).
 
 ## Rules
 - No training, no GPU or Colab/Kaggle allocation, no changes to `sid_unet/` or `configs/`.
-- CPU analysis of cached results is encouraged. Diagnose on **dev** images; the 1,660 test images do
+- CPU analysis of cached results is encouraged, on a Colab/Kaggle CPU runtime (AGENTS.md §0). Diagnose on **dev** images; the 1,660 test images do
   not choose directions.
 - Every ceiling comes from a measurement or is labelled a guess. A paper's score is not our gain.
 - Never pitch a closed path as new. If you reopen one, say what condition has changed.
@@ -34,6 +34,7 @@ Record negative results **with their conditions** (steps, data, frozen or not): 
 frozen steps" is weaker than "failed".
 
 ## 3. Measure before proposing
+Run these on a remote CPU runtime, not on the host VM.
 ```bash
 hf download KhangTruong/dino-hook-localizer --include 'evaluation/probes/*_dev.npz' --local-dir <scratch>
 PYTHONPATH=$PWD python .agents/skills/research-brainstorm/scripts/diagnose_probes.py \
@@ -93,4 +94,4 @@ If the path is stalled, Refine gets at most a third of the proposed budget.
 4. Ask the owner which direction to fund. Do not start one unasked.
 
 ## Field notes
-- `diagnose_probes.py` needs `PYTHONPATH=$PWD` when `sid_unet` is not installed (controller VM).
+- `diagnose_probes.py` needs `PYTHONPATH=$PWD` when `sid_unet` is not installed on the runtime.

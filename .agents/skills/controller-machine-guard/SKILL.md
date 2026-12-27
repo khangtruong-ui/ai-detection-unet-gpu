@@ -1,16 +1,17 @@
 ---
 name: controller-machine-guard
 description: >-
-  Watch the controlling machine (small disk ~10 GB, <1 GB RAM) and the remote
-  GPU quotas (Colab compute units, Kaggle weekly GPU/TPU hours, HF storage).
-  Use before installing anything, downloading datasets/checkpoints, starting
-  or leaving a Colab/Kaggle GPU session, or when disk/quota is mentioned.
+  The host GCP VM (about 2 GB RAM, 15 GB disk) is for coding only: what may run
+  on it, plus disk and remote quotas (Colab, Kaggle, HF). Use before running any
+  test or analysis, installing anything, downloading datasets/checkpoints,
+  starting or leaving a Colab/Kaggle session, or when disk/quota is mentioned.
 ---
 
 # Controller Machine & Quota Guard
 
-The machine the agent runs on is only a **controller** (tiny disk, <1 GB RAM). Training, big datasets and
-checkpoints belong on Colab/Kaggle/HF — never download them here.
+The machine the agent runs on is a small GCP VM used as a **controller**: coding only, not execution (about
+2 GB RAM, 2 vCPUs, 15 GB disk, no swap). Tests, training, evaluation, CPU analysis, big datasets and checkpoints
+belong on Colab/Kaggle/HF. The full allowed / not-allowed list is AGENTS.md §0.
 
 ## Check (read-only, run often)
 ```bash
@@ -23,8 +24,8 @@ checkpoints belong on Colab/Kaggle/HF — never download them here.
 2. **Installs**: use `UV_NO_CACHE=1 uv tool install <pkg>` (isolated env, no cache). Never `pip install torch` here.
 3. **Data**: stream or run remotely (`colab exec`, Kaggle kernel, `hf jobs`). If a local copy is unavoidable, download to `/tmp/...`, use it, delete it. Prefer `hf download --include <glob>` over whole repos.
 4. **Quota before launch**: Kaggle `kaggle quota` (weekly GPU 45 h / TPU 20 h, reset shown in `refreshAt`); Colab `colab usage` (compute units + burn rate). If a run would exceed what remains, say so and pick a smaller GPU/shorter run instead of starting it.
-5. **Never leave GPUs idle**: `colab sessions` at session start and end; `colab stop -s NAME` for anything not in use. Kaggle sessions end on their own; check `kaggle kernels status`.
-6. **Order at session end** (matches AGENTS.md): git push → `sid-push` to HF → `sleep 60` detached → release the instance.
+5. **Never leave GPUs idle** (this includes runtimes left up when the user says "don't shut down the instance", which means the VM): `colab sessions` at session start and end; `colab stop -s NAME` for anything not in use. Kaggle sessions end on their own; check `kaggle kernels status`.
+6. **Order at session end** (matches AGENTS.md): git push → `sid-push` to HF → `sleep 60` detached → release the remote runtime. Powering off the host VM is separate (AGENTS.md §0).
 7. Quota/billing pages that need a human (`colab pay`, `hf billing credits purchase-link`) — report the URL, never click through purchases.
 
 See `colab-gpu-ops`, `kaggle-ops`, `hf-hub-ops` for the per-service commands.
