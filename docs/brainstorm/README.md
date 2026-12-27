@@ -24,6 +24,7 @@ not always on the same images or ground truth.
 | Inference size and TTA (PR 46) | 768 px load, flip TTA | load at 768 against upsample: 0.652 against 0.638; flip TTA +0.004 | no tiling or crops tried |
 | Zoom and re-decode (D1, [results](../zoom_redecode_and_clean_scorecard.md)) | crops at 1.5-3x the mask box, components, tiles | replace fails (-0.059); confidence gate +0.018, but +0.003 over the native 768 px input | gain over native input only on edits under 5 % (+0.009). A 3,000-step zoom-crop fine-tune was not adopted (dev -0.005). End to end on 560 images: 0.706 current, 0.716 native, 0.719 zoom |
 | Authentic images (D2) | 1,800 FiveK / DIV2K pictures | routed marks a region on 99.7 %; a score gate costs 0.07 IoU at 10 % false alarms | one gate score family, no trained image head |
+| Local statistics of Wong & Ng, ICASSP 2025 ([results](../local_statistics_experiment.md)) | dense maps (variance, cross-channel correlation, Bayer periodicity) as residual heads on the frozen specialist; image-level features in the router | **no gain**: routed -0.0013 against the same head without them, -0.0003 against the current system | specialist frozen; one head design; mostly JPEG or resampled data |
 
 Built but with no MVSS-v1 score in the repository docs: ForensicMoE v1/v2, Noise-RAG, DiffusionDiff (three versions),
 GAP-SAM, SAM3 variants, VAE fine-tune. Some have checkpoint repos on the Hub, which were **not** inspected. Check
