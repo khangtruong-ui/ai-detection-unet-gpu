@@ -73,7 +73,22 @@ What the screen says, and does not:
 
 ## 3. Longer runs
 
-_Pending._
+### ViT-B, fine-tuned whole, labels only
+
+10,000 steps at 512 px (batch 12, backbone rate 3e-5), then 2,500 at 768 px (batch 6); about 3.6 hours on the T4.
+No distillation: it had not helped in screening, and the run is about twice as fast without it.
+
+Dev IoU during the 512 px stage: 0.423, 0.454, 0.466, 0.484, 0.491, 0.503 (step 6,000), 0.494, 0.491, 0.495, 0.495. On its
+own held-out training sources it kept rising (0.42 → 0.60) while the benchmark stayed flat. At 768 px it reached 0.535.
+
+| ViT-B on eval | GFLOPs per pass | Alone | Change | Routed | Change [95 % CI] |
+|---|---:|---:|---:|---:|---|
+| 768 px, no TTA | 620 (3.2x less) | 0.5253 | -0.1323 | 0.6174 | -0.0910 [-0.1029, -0.0795] |
+| 768 px, TTA | 620 x 2 | 0.5275 | -0.1301 | 0.6208 | -0.0876 [-0.0991, -0.0760] |
+| 640 px, TTA | 389 x 2 | 0.5104 | -0.1472 | 0.6078 | -0.1006 [-0.1125, -0.0883] |
+
+89M parameters, a 178 MB fp16 file, 17 images/s against 6 at 768 px, 1.1 GB peak inference memory against 1.7.
+**Fails the bar by an order of magnitude.**
 
 ## 4. Limits
 
