@@ -88,4 +88,4 @@ def test_convnet_backbone_builds_from_config_and_backpropagates():
     out = model(torch.randn(2, 3, 128, 96))
     assert out.shape == (2, 1, 128, 96)
     out.mean().backward()
-    assert model.backbone.stem_0.weight.grad.abs().sum() > 0
+    assert model.backbone.stem[0].weight.grad.abs().sum() > 0
