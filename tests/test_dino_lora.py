@@ -104,3 +104,27 @@ def test_dropped_blocks_and_narrow_mlp_rebuild_from_the_checkpoint(tmp_path):
     torch.testing.assert_close(UNet.from_checkpoint(str(path), device="cpu")(x), want)
     with pytest.raises(ValueError):
         _model(drop_blocks=[99])
+
+
+def test_merged_checkpoint_predicts_the_same(tmp_path):
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    from compress_quant import merge_lora, round_weights
+
+    torch.manual_seed(0)
+    model = build_model(CFG).eval()
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if n.endswith("lora_B"):
+                p.add_(0.01)
+    x = torch.randn(1, 3, 64, 64)
+    want = model(x)
+    assert merge_lora(model) == len(model.backbone.blocks)
+    plain = build_model({"model": {**CFG["model"], "lora_r": 0}}).eval()
+    plain.load_state_dict(model.state_dict())
+    torch.testing.assert_close(plain(x), want)
+    state = model.state_dict()
+    error = lambda bits: sum(float((round_weights(state, bits)[k] - v).abs().sum()) for k, v in state.items())
+    assert error(8) < error(4)
