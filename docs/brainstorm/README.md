@@ -5,6 +5,7 @@ Procedure: `.agents/skills/research-brainstorm/SKILL.md`. Each dated note here i
 | Note | Trigger |
 |---|---|
 | [2026-12-24, after the plateau](2026-12-24-after-the-plateau.md) | `dino_hook` did not beat the specialist |
+| [2026-12-27, second plateau](2026-12-27-second-plateau.md) | zoom added little over native input; local statistics gained nothing |
 
 ## Ledger: paths already tried
 
@@ -25,7 +26,10 @@ not always on the same images or ground truth.
 | Zoom and re-decode (D1, [results](../zoom_redecode_and_clean_scorecard.md)) | crops at 1.5-3x the mask box, components, tiles | replace fails (-0.059); confidence gate +0.018, but +0.003 over the native 768 px input | gain over native input only on edits under 5 % (+0.009). A 3,000-step zoom-crop fine-tune was not adopted (dev -0.005). End to end on 560 images: 0.706 current, 0.716 native, 0.719 zoom |
 | Authentic images (D2) | 1,800 FiveK / DIV2K pictures | routed marks a region on 99.7 %; a score gate costs 0.07 IoU at 10 % false alarms | one gate score family, no trained image head |
 | Local statistics of Wong & Ng, ICASSP 2025 ([results](../local_statistics_experiment.md)) | dense maps (variance, cross-channel correlation, Bayer periodicity) as residual heads on the frozen specialist; image-level features in the router | **no gain**: routed -0.0013 against the same head without them, -0.0003 against the current system | specialist frozen; one head design; mostly JPEG or resampled data |
+| Native picture to the specialist (PR 47) | specialist reads the file at 768 px instead of the loader's 512 px image | +0.016 on eval, no training. The only gain since routing | end-to-end run on 560 images only |
+| Learned pixel fusion (2026-12-27 note) | boosted trees over FOCAL, specialist and `dino_hook` maps, 5-fold on dev | 0.702 against 0.712 routed. **Closed** | 520 dev images, one feature set |
+| Region verification (2026-12-27 note) | oracle only: delete every predicted region that misses the edit | ceiling +0.006, **not built** | dev, current routed masks |
 
-Built but with no MVSS-v1 score in the repository docs: ForensicMoE v1/v2, Noise-RAG, DiffusionDiff (three versions),
-GAP-SAM, SAM3 variants, VAE fine-tune. Some have checkpoint repos on the Hub, which were **not** inspected. Check
-them before calling any of these untested.
+Idle models: Hub reports on the full 17,929-row split, before the ground-truth fix (not comparable with the rows above,
+but far below them): Noise-RAG 0.124, ForensicMoE v2 0.256. The DiffusionDiff and IML checkpoint repos hold no
+cross-evaluation report; no model repo was found for GAP-SAM, SAM3 or the VAE fine-tune.
