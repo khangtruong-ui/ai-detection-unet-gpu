@@ -9,7 +9,7 @@ This document provides repository context, operating rules, workflows, and hardw
 > - `.agents/skills/testing-and-pr-workflow/SKILL.md` — Long-running test management (4–5 min/test, timeouts, hang triage), PR reuse policy, adding dependencies, and owner-owned vs. third-party upstream bug handling.
 > - `.agents/skills/model-and-dataflow-dev/SKILL.md` — Integrating models from papers and modifying dataset/data-flow pipelines.
 > - `.agents/skills/session-start-sync/SKILL.md` — **Run first every session**: pull outdated `main`, check out the open PR, keep skills shared between agents (`scripts/sync.sh`).
-> - `.agents/skills/controller-machine-guard/SKILL.md` — Watch the small controlling machine (disk/RAM) and remote quotas; `scripts/status.sh`.
+> - `.agents/skills/controller-machine-guard/SKILL.md` — The host VM is for coding only: what may run on it, plus disk/RAM and remote quotas; `scripts/status.sh`.
 > - `.agents/skills/colab-gpu-ops/SKILL.md` — Drive Colab GPU runtimes with the `colab` CLI (login, run, usage, stop).
 > - `.agents/skills/kaggle-ops/SKILL.md` — Kaggle quota, kernels on GPU, datasets and models via the `kaggle` CLI.
 > - `.agents/skills/hf-hub-ops/SKILL.md` — Hugging Face `hf` CLI: login, repos, upload/download, credits, cache cleanup.
@@ -23,6 +23,21 @@ This document provides repository context, operating rules, workflows, and hardw
 > - `.agents/skills/failure-analysis/SKILL.md` — Convert misses, FPs/FNs, boundary errors, and classical-transform sensitivity into structured failure taxonomies and tests.
 >
 > **Compatibility**: `.claude/skills` is a symlink to `.agents/skills`, so Claude Code (which reads `.claude/skills/`) and Antigravity share one copy. Add new skills under `.agents/skills/` only. Any agent that updates a skill updates it for both.
+
+---
+
+## 0. Where Code Runs (read this first)
+
+The owner's agent sessions run on a **small GCP VM that is for coding only, not for execution** (about 2 GB RAM, 2 vCPUs, 15 GB disk, no swap, no GPU). This rule overrides any instruction below or in a skill to run, test or analyse something "locally".
+
+- **On the VM**: read and edit code; `git` / `gh`; drive Colab, Kaggle and Hugging Face from their CLIs; download small files (logs, JSON metrics, reports); static checks such as `python -m py_compile` and `bash -n`.
+- **Not on the VM**, not even on CPU: installing `torch` or this project, `pytest`, `sid-*` training, inference or evaluation, analysis of cached probability maps, dataset or checkpoint downloads.
+- **Run those on a Colab or Kaggle runtime.** A CPU-only runtime is enough for CPU work, so do not spend GPU quota on it. If no runtime is available, say the step was not run; do not fall back to the VM.
+- **Two different machines to release**:
+  - A *remote runtime* (Colab, Kaggle, Vast.ai): release it once its jobs finish and the results are saved. Section 5 "Delayed Instance Shutdown" is about these only.
+  - The *host VM*: powering it off follows the owner's user-level instruction on that machine, not this repo. When the owner says "don't shut down the instance", they mean this VM; still release the remote runtimes.
+
+Somewhere else (your own clone on a larger machine, or inside a Colab/Kaggle runtime), these limits do not apply.
 
 ---
 
@@ -81,6 +96,7 @@ Agents on this repository commonly handle:
 - Never commit large temporary outputs, checkpoints (`*.pt`, `*.pth`), logs, or ad-hoc root-level JSON dumps to Git (use Hugging Face Hub for checkpoints).
 
 ### Testing Discipline & Timeout Management
+- **Run tests on a remote runtime, never on the host VM** ([Section 0](#0-where-code-runs-read-this-first)).
 - **Tests commonly run for 4–5 minutes each.** `pyproject.toml` configures `pytest-timeout` with `timeout = 240` (`addopts = "-v --tb=short --timeout=240"`).
 - Run targeted test files first (e.g., `pytest tests/test_<area>.py`) before running broader suites, and configure tool/shell timeouts generously enough to accommodate 4–5 minute tests.
 - **Time out long-hanging tests**: If a test hangs beyond a reasonable bound (e.g., DataLoader worker deadlock, stalled Hugging Face download, CUDA/NCCL lockup, or missing mock), kill/time it out explicitly (e.g., `pytest --timeout=300 ...` or `timeout 600 pytest ...`), inspect where it stalled, and fix the hang or missing mock rather than waiting indefinitely.

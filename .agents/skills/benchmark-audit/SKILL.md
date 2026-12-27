@@ -22,7 +22,7 @@ Ensure reported numbers measure what the research claims they measure.
   `sid_unet/metrics/` to improve scores. Report flaws, quantify their impact
   separately, and propose any protocol revision explicitly for user approval.
 - **Inference-only / read-only audit**: Prefer static code inspection, metadata
-  scans, and CPU checks. Do not run expensive GPU scans or training without
+  scans, and CPU checks (on a remote runtime, AGENTS.md §0). Do not run expensive GPU scans or training without
   approval.
 - **Separate authentic from manipulated performance**: Always surface whether
   authentic/pristine images are present and how false alarms are scored.

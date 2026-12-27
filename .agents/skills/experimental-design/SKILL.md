@@ -41,6 +41,8 @@ without violating project protocols or burning GPU quota unnecessarily.
 | **Stage 2: Small Pilot (GPU)** | Low GPU, minutes | Disjoint `dev` split (e.g., `probe_cache.py --sets dev`), single factor changed at a time, capped samples. **Confirm plan approval if non-trivial GPU cost.** | Pilot effect direction matches a rival hypothesis and signal exceeds noise/CI width. |
 | **Stage 3: Full Confirmation** | Full GPU | Unmodified `sid-cross-eval` (`MVSS-v1-protocol.yaml`, `eval` split) + authentic-image cohort + outside/unseen set (e.g., `AutoSplice`). **Requires explicit approved plan.** | Pre-registered decision rule evaluates cleanly with full paired CIs. |
 
+> "CPU" in this table means a CPU-only Colab/Kaggle runtime, not the host VM (AGENTS.md §0).
+>
 > **Before requesting any GPU**, remind yourself to prepare scripts/configs
 > locally and review `controller-machine-guard` / `gpu-capacity-wait` if using
 > Colab or Kaggle.
