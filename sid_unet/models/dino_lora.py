@@ -54,6 +54,8 @@ def narrow_mlp(mlp: nn.Module, hidden: int, keep: Optional[torch.Tensor] = None)
     fc1, fc2 = mlp.fc1, mlp.fc2
     if getattr(mlp, "gate_mlp", None) is not None or fc2.in_features != fc1.out_features:
         raise ValueError("mlp_hidden needs a plain two-layer MLP (not SwiGLU)")
+    if isinstance(getattr(mlp, "norm", None), nn.LayerNorm):
+        raise ValueError("mlp_hidden does not support MLPs with an inner norm")
     keep = torch.arange(hidden) if keep is None else keep.sort().values
     first = nn.Linear(fc1.in_features, len(keep), bias=fc1.bias is not None)
     second = nn.Linear(len(keep), fc2.out_features, bias=fc2.bias is not None)
@@ -67,8 +69,6 @@ def narrow_mlp(mlp: nn.Module, hidden: int, keep: Optional[torch.Tensor] = None)
     for new, old in ((first, fc1), (second, fc2)):
         new.to(old.weight.device, old.weight.dtype).requires_grad_(old.weight.requires_grad)
     mlp.fc1, mlp.fc2 = first, second
-    if isinstance(getattr(mlp, "norm", None), nn.LayerNorm):
-        raise ValueError("mlp_hidden does not support MLPs with an inner norm")
 
 
 class HighPassBranch(nn.Module):
