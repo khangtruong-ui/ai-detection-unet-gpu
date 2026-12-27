@@ -128,3 +128,8 @@ def test_merged_checkpoint_predicts_the_same(tmp_path):
     state = model.state_dict()
     error = lambda bits: sum(float((round_weights(state, bits)[k] - v).abs().sum()) for k, v in state.items())
     assert error(8) < error(4)
+    from compress_quant import pack, unpack
+
+    restored = unpack(pack(state))
+    assert all(torch.allclose(restored[k].float(), v.float(), atol=v.abs().max().item() / 100 + 1e-6)
+               for k, v in state.items())
