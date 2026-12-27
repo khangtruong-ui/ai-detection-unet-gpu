@@ -571,6 +571,8 @@ def build_model(config: Any) -> nn.Module:
             pretrained=bool(model_cfg.get("pretrained", True)),
             allow_random_init=bool(model_cfg.get("allow_random_init", False)),
             grad_checkpointing=ckpt_flag,
+            depth=model_cfg.get("depth", None),
+            train_backbone=bool(model_cfg.get("train_backbone", False)),
         )
 
     if model_name in ("dino_hook", "dino-hook", "dinohook", "dino_vit_hook"):
