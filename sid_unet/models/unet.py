@@ -573,6 +573,8 @@ def build_model(config: Any) -> nn.Module:
             grad_checkpointing=ckpt_flag,
             depth=model_cfg.get("depth", None),
             train_backbone=bool(model_cfg.get("train_backbone", False)),
+            drop_blocks=model_cfg.get("drop_blocks", None),
+            mlp_hidden=model_cfg.get("mlp_hidden", None),
         )
 
     if model_name in ("dino_hook", "dino-hook", "dinohook", "dino_vit_hook"):

@@ -89,3 +89,18 @@ def test_convnet_backbone_builds_from_config_and_backpropagates():
     assert out.shape == (2, 1, 128, 96)
     out.mean().backward()
     assert model.backbone.stem[0].weight.grad.abs().sum() > 0
+
+
+def test_dropped_blocks_and_narrow_mlp_rebuild_from_the_checkpoint(tmp_path):
+    torch.manual_seed(0)
+    cfg = {"model": {**CFG["model"], "drop_blocks": [2, 7], "mlp_hidden": 100, "layer_indices": [2, 4, 7, 9]}}
+    model = build_model(cfg).eval()
+    assert len(model.backbone.blocks) == 10
+    assert model.backbone.blocks[0].mlp.fc1.out_features == 100
+    x = torch.randn(1, 3, 64, 64)
+    want = model(x)
+    path = tmp_path / "checkpoint_best.pt"
+    torch.save({"model_state_dict": model.state_dict(), "config": cfg}, path)
+    torch.testing.assert_close(UNet.from_checkpoint(str(path), device="cpu")(x), want)
+    with pytest.raises(ValueError):
+        _model(drop_blocks=[99])
