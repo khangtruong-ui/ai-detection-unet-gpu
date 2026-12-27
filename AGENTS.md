@@ -51,28 +51,6 @@ Somewhere else (your own clone on a larger machine, or inside a Colab/Kaggle run
   - `nn-toolbox` (`https://github.com/khangtruong-ui/nn-toolbox`)
   - `sam3-distil` (`https://github.com/khangtruong-ui/sam3-distil`)
 
-### Key Directory Layout
-
-| Path | Purpose |
-| :--- | :--- |
-| `sid_unet/models/` | All model architectures (`unet.py` contains `build_model()`, `__init__.py` exports public classes). |
-| `sid_unet/dataset/` | Data loading (`loader.py`, `PDLDataLoader`, `CUDAPrefetcher`), mask synthesis (`mask_utils.py`), transforms (`transforms.py`). |
-| `sid_unet/training/` | `trainer.py` (DDP, AMP, grad accum, checkpointing, OOM recovery), `bootstrapping.py`, `hard_mining.py`, `callbacks.py`. |
-| `sid_unet/losses/` | Segmentation & auxiliary losses (`bce.py`, `dice.py`, `focal.py`, `combined.py`, `auxiliary.py`). |
-| `sid_unet/metrics/` | `segmentation.py` (IoU, Dice/F1, O(1) AUROC), `classification.py`, `confidence.py`. |
-| `sid_unet/utils/` | Config (`config.py`), distributed (`distributed.py`), precision (`precision.py`), memory (`memory.py`), checkpointing (`checkpoint.py`), network/GPU telemetry (`network.py`), reporting (`report.py`). |
-| `sid_unet/cache/` | Latent/feature caching to Parquet & Hugging Face Hub (`sid-cache`). |
-| `configs/experiments/` | Per-architecture training YAML configs (see `configs/experiments/README.md`). |
-| `configs/cross-eval/` | Standardized cross-dataset benchmarks, notably `MVSS-v1-protocol.yaml` (`KhangTruong/Tampered-Images-Combined-Dataset-Fake`). |
-| `docs/` | Architecture notes, forensic audit reports, optimization logs, and requirement specs. |
-| `tests/` | Pytest unit and integration suites (`conftest.py` handles GPU cache cleanup and OOM retry hooks). |
-
-### Core CLI Entrypoints (`pyproject.toml`)
-
-- **Training & Eval**: `sid-train`, `sid-eval`, `sid-cross-eval`, `sid-predict`, `sid-illu`
-- **Hugging Face Checkpoints & Cache**: `sid-push`, `sid-pull`, `sid-checkpoint`, `sid-cache` / `sid-dataset-cache`
-- **Utilities & Process Control**: `sid-copy-config`, `sid-check-8bit`, `sid-tui` / `sid-top`, `sid-tail`, `sid-kill`
-
 ---
 
 ## 2. Common Tasks
