@@ -8,6 +8,11 @@ decoder over four intermediate layers are trained.
 LoRA is applied as a weight parametrization (``W + B·A``) rather than a wrapper module, because
 some ``timm`` attention paths read ``qkv.weight`` directly and would silently bypass a wrapper.
 The optional noise branch adds a high-pass residual stream at 1/4 resolution.
+
+Lighter variants (``docs/specialist_compression.md``): ``depth`` keeps only the first blocks of a ViT,
+``drop_blocks`` removes any blocks by their original index, ``mlp_hidden`` narrows every block's MLP (weights
+for a narrowed model come from ``scripts/compress_surgery.py``), ``train_backbone`` fine-tunes a small backbone as a whole, and convolutional backbones (ConvNeXt) feed
+their four stages to the same decoder.
 """
 from __future__ import annotations
 
@@ -42,6 +47,28 @@ def _conv_block(in_ch: int, out_ch: int) -> nn.Sequential:
         nn.GroupNorm(16, out_ch),
         nn.GELU(),
     )
+
+
+def narrow_mlp(mlp: nn.Module, hidden: int, keep: Optional[torch.Tensor] = None) -> None:
+    """Shrink a two-layer (GELU) MLP to ``hidden`` units, in place, keeping units ``keep`` (default: the first)."""
+    fc1, fc2 = mlp.fc1, mlp.fc2
+    if getattr(mlp, "gate_mlp", None) is not None or fc2.in_features != fc1.out_features:
+        raise ValueError("mlp_hidden needs a plain two-layer MLP (not SwiGLU)")
+    if isinstance(getattr(mlp, "norm", None), nn.LayerNorm):
+        raise ValueError("mlp_hidden does not support MLPs with an inner norm")
+    keep = torch.arange(hidden) if keep is None else keep.sort().values
+    first = nn.Linear(fc1.in_features, len(keep), bias=fc1.bias is not None)
+    second = nn.Linear(len(keep), fc2.out_features, bias=fc2.bias is not None)
+    with torch.no_grad():
+        first.weight.copy_(fc1.weight[keep])
+        second.weight.copy_(fc2.weight[:, keep])
+        if fc1.bias is not None:
+            first.bias.copy_(fc1.bias[keep])
+        if fc2.bias is not None:
+            second.bias.copy_(fc2.bias)
+    for new, old in ((first, fc1), (second, fc2)):
+        new.to(old.weight.device, old.weight.dtype).requires_grad_(old.weight.requires_grad)
+    mlp.fc1, mlp.fc2 = first, second
 
 
 class HighPassBranch(nn.Module):
@@ -88,6 +115,10 @@ class DinoLoRALocalizer(nn.Module):
         pretrained: bool = True,
         allow_random_init: bool = False,
         grad_checkpointing: bool = False,
+        depth: Optional[int] = None,
+        train_backbone: bool = False,
+        drop_blocks: Optional[Sequence[int]] = None,
+        mlp_hidden: Optional[int] = None,
     ) -> None:
         super().__init__()
         if not pretrained and not allow_random_init:
@@ -97,21 +128,40 @@ class DinoLoRALocalizer(nn.Module):
         except ImportError as exc:  # pragma: no cover - optional dependency
             raise ImportError("dino_lora needs `timm` (pip install 'sid-unet[dino]')") from exc
 
+        is_vit = "vit" in backbone_name
         self.backbone = timm.create_model(
-            backbone_name, pretrained=pretrained, num_classes=0, dynamic_img_size=True
+            backbone_name, pretrained=pretrained, num_classes=0, **({"dynamic_img_size": True} if is_vit else {})
         )
         for p in self.backbone.parameters():
-            p.requires_grad = False
+            p.requires_grad = bool(train_backbone)
         if grad_checkpointing and hasattr(self.backbone, "set_grad_checkpointing"):
             self.backbone.set_grad_checkpointing(True)
 
-        depth = len(self.backbone.blocks)
-        self.layer_indices: List[int] = (
-            [int(i) for i in layer_indices]
-            if layer_indices
-            else [depth * k // 4 - 1 for k in (1, 2, 3, 4)]
-        )
-        self.patch_size = int(self.backbone.patch_embed.patch_size[0])
+        if is_vit:
+            if depth:
+                if not 4 <= int(depth) <= len(self.backbone.blocks):
+                    raise ValueError(f"depth must be between 4 and {len(self.backbone.blocks)}, got {depth}")
+                self.backbone.blocks = self.backbone.blocks[: int(depth)]
+            if drop_blocks:
+                gone = {int(i) for i in drop_blocks}
+                if not gone <= set(range(len(self.backbone.blocks))):
+                    raise ValueError(f"drop_blocks {sorted(gone)} outside 0..{len(self.backbone.blocks) - 1}")
+                self.backbone.blocks = nn.ModuleList(
+                    b for i, b in enumerate(self.backbone.blocks) if i not in gone)
+            if mlp_hidden:
+                for block in self.backbone.blocks:
+                    narrow_mlp(block.mlp, int(mlp_hidden))
+            blocks = len(self.backbone.blocks)
+            default_indices = [blocks * k // 4 - 1 for k in (1, 2, 3, 4)]
+            self.patch_size = int(self.backbone.patch_embed.patch_size[0])
+        else:
+            if depth or drop_blocks or mlp_hidden:
+                raise ValueError("depth, drop_blocks and mlp_hidden are only defined for ViT backbones")
+            lora_r = 0  # no attention to adapt
+            default_indices = [0, 1, 2, 3]
+            self.patch_size = 32  # total stride: input sides are rounded to it
+        self.is_vit = is_vit
+        self.layer_indices: List[int] = [int(i) for i in layer_indices] if layer_indices else default_indices
         self.input_size = int(input_size) if input_size else None
         self.lora_r = int(lora_r)
         if self.lora_r > 0:
@@ -123,10 +173,13 @@ class DinoLoRALocalizer(nn.Module):
                     unsafe=True,
                 )
 
-        dim = self.backbone.embed_dim
+        dims = (
+            [self.backbone.embed_dim] * len(self.layer_indices) if is_vit
+            else [self.backbone.feature_info[i]["num_chs"] for i in self.layer_indices]
+        )
         self.laterals = nn.ModuleList(
             nn.Sequential(nn.Conv2d(dim, decoder_dim, 1, bias=False), nn.GroupNorm(16, decoder_dim))
-            for _ in self.layer_indices
+            for dim in dims
         )
         self.fuse = _conv_block(decoder_dim * len(self.layer_indices), decoder_dim)
         self.up1 = _conv_block(decoder_dim, decoder_dim // 2)
@@ -146,11 +199,16 @@ class DinoLoRALocalizer(nn.Module):
             x.float(), size=(side, side), mode="bilinear", align_corners=False
         ).to(x.dtype)
         feats = self.backbone.forward_intermediates(
-            inp, indices=self.layer_indices, output_fmt="NCHW", intermediates_only=True, norm=True
+            inp, indices=self.layer_indices, output_fmt="NCHW", intermediates_only=True, norm=self.is_vit
         )
-        y = self.fuse(torch.cat([lat(f) for lat, f in zip(self.laterals, feats)], dim=1))
+        maps = [lat(f) for lat, f in zip(self.laterals, feats)]
+        if not self.is_vit:  # stages have different strides: meet at the second one (stride 8)
+            size = feats[min(1, len(feats) - 1)].shape[-2:]
+            maps = [F.interpolate(m, size=size, mode="bilinear", align_corners=False) for m in maps]
+        y = self.fuse(torch.cat(maps, dim=1))
         y = self.up1(F.interpolate(y, scale_factor=2, mode="bilinear", align_corners=False))
-        y = self.up2(F.interpolate(y, scale_factor=2, mode="bilinear", align_corners=False))
+        # ViT features sit at stride 16 and need both upsamplings to reach stride 4
+        y = self.up2(F.interpolate(y, scale_factor=2 if self.is_vit else 1, mode="bilinear", align_corners=False))
         if self.noise is not None:
             noise = self.noise(inp)
             y = F.interpolate(y, size=noise.shape[-2:], mode="bilinear", align_corners=False)

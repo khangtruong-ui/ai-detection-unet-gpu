@@ -330,6 +330,22 @@ def benchmark_dev_set(bench_dir: str, size: int):
     return torch.cat(xs), torch.cat(ys), names
 
 
+# --------------------------------------------------------------------------- distillation
+
+def load_teacher(ref: str, device):
+    """A frozen ``sid_unet`` checkpoint (path or ``hf://repo:file``) that runs at the size it is given."""
+    from sid_unet.models.unet import UNet
+
+    teacher = UNet.from_checkpoint(ref).to(device).eval()
+    teacher.input_size = None
+    return teacher.requires_grad_(False)
+
+
+def distill_loss(logits: torch.Tensor, teacher_logits: torch.Tensor) -> torch.Tensor:
+    """BCE of the student against the teacher's probabilities (soft targets, every pixel)."""
+    return F.binary_cross_entropy_with_logits(logits.float(), torch.sigmoid(teacher_logits.float()))
+
+
 # --------------------------------------------------------------------------- training
 
 def amp_dtype() -> torch.dtype:
@@ -396,6 +412,9 @@ def main() -> None:
     ap.add_argument("--hf-subdir", default="run")
     ap.add_argument("--override", nargs="*", default=[])
     ap.add_argument("--source-val", type=int, default=48, help="held-out images per training source")
+    ap.add_argument("--teacher", default=None,
+                    help="checkpoint (path or hf://repo:file) to distil from; adds kd-weight * BCE to its probabilities")
+    ap.add_argument("--kd-weight", type=float, default=1.0)
     ap.add_argument("--fetch-only", action="store_true", help="download the sources and hash the benchmark, then stop")
     args = ap.parse_args()
 
@@ -439,11 +458,14 @@ def main() -> None:
                 p.requires_grad = False
     named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
     lora = [p for n, p in named if n.endswith(("lora_A", "lora_B"))]
-    head = [p for n, p in named if not n.endswith(("lora_A", "lora_B"))]
-    print(f"trainable: lora {sum(p.numel() for p in lora) / 1e6:.2f}M head {sum(p.numel() for p in head) / 1e6:.2f}M",
-          flush=True)
+    backbone = [p for n, p in named if n.startswith("backbone.") and not n.endswith(("lora_A", "lora_B"))]
+    head = [p for n, p in named if not n.startswith("backbone.") and not n.endswith(("lora_A", "lora_B"))]
+    print(f"trainable: lora {sum(p.numel() for p in lora) / 1e6:.2f}M head {sum(p.numel() for p in head) / 1e6:.2f}M "
+          f"backbone {sum(p.numel() for p in backbone) / 1e6:.2f}M", flush=True)
     lr_head, lr_lora = float(train.learning_rate), float(train.get("lora_learning_rate", train.learning_rate))
-    groups = [{"params": p, "lr": lr} for p, lr in ((lora, lr_lora), (head, lr_head)) if p]
+    lr_backbone = float(train.get("backbone_learning_rate", lr_lora))
+    groups = [{"params": p, "lr": lr}
+              for p, lr in ((lora, lr_lora), (head, lr_head), (backbone, lr_backbone)) if p]
     opt = torch.optim.AdamW(groups, weight_decay=float(train.weight_decay), fused=device.type == "cuda")
     dtype = amp_dtype()
     scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda" and dtype == torch.float16,
@@ -476,6 +498,9 @@ def main() -> None:
     loss_args["edge_width"] = int(loss_cfg.get("edge_mask_width", 7))
     clip = float(train.get("grad_clip_norm", 1.0))
     print(f"loss {loss_args} grad clip {clip}", flush=True)
+    teacher = load_teacher(args.teacher, device) if args.teacher else None
+    if teacher is not None:
+        print(f"distilling from {args.teacher} (weight {args.kd_weight})", flush=True)
     if args.resume:
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)
         model.load_state_dict(saved["model_state_dict"])
@@ -517,11 +542,17 @@ def main() -> None:
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
             with torch.autocast("cuda", dtype=dtype, enabled=device.type == "cuda"):
                 logits = model(x)
-            loss = loss_fn(logits, y, **loss_args) / accum
+                if teacher is not None:
+                    with torch.no_grad():
+                        soft = teacher(x)
+            loss = loss_fn(logits, y, **loss_args)
+            if teacher is not None:
+                loss = loss + args.kd_weight * distill_loss(logits, soft)
+            loss = loss / accum
             scaler.scale(loss).backward()
             running += loss.detach()
         scaler.unscale_(opt)
-        torch.nn.utils.clip_grad_norm_(lora + head, clip)
+        torch.nn.utils.clip_grad_norm_(lora + head + backbone, clip)
         scaler.step(opt)
         scaler.update()
         opt.zero_grad(set_to_none=True)
