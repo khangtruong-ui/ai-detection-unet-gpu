@@ -161,7 +161,7 @@ perturbations.
 | Intra-dataset (`FFIW`) | `MoNFAP-C` | `FFIW` | 98.03% / 92.15% | **90.80%** | **83.15%** | MoNFAP Table II (search) |
 | Intra-dataset (`FFIW`) | `MoNFAP-R` | `FFIW` | 98.27% / 92.86% | **91.62%** | **84.54%** | MoNFAP Table II (search) |
 
-*(Exact cross-dataset `Manual-Fake` cells from MoNFAP Table III were not retrieved verbatim; see Section 5.)*
+*(Exact cross-dataset `Manual-Fake` cells from MoNFAP Table III were not retrieved verbatim; see Section 7.)*
 
 ---
 
@@ -219,7 +219,77 @@ Legacy backbone benchmark useful mainly as a **cross-method sanity check** rathe
 
 ---
 
-## 3. Recommended Dataset Portfolios
+## 3. Existing Models: Size, Compute, Published Setup & Estimated Training Time
+
+Comparison across the key Table VI human-face MIL models and existing `sid-unet` architectures. Published specs are
+taken from paper/repo reports (retrieved `2026-12-28`) or local repo measurements; single-GPU Colab **T4 / L4** training
+times marked **`est.`** are rough back-of-the-envelope estimates (pending a 5-minute throughput probe) assuming mixed
+precision (`fp16` on T4 / `bf16` on L4).
+
+| Model | Backbone / Design | Params | Compute / File Size | Input Res | Published Training Setup | Est. 1× GPU Train Time (`T4` / `L4`) | In `sid-unet`? |
+|---|---|---|---|---|---|---|---|
+| **`ForMa`** (2025) | `VMamba-Tiny` + noise-assisted pixel-shuffle decoder | **37 M** | **42 GFLOPs** @ 512 (70 G @ 1024) | 512×512 | CAT-Net mix, Dice + Focal *(GPUs/hours NR)* | **est.** ~4–8h T4 / ~2–4h L4 *(50k imgs, 20 ep)* | No |
+| **`MSCCNet`** (ACM TOMM 2025) | `ResNet-50 v1c` (outstride=8) + 2D DCT / MSCC GCN + decoder | **~25.6 M** backbone *(~35–45 M total est.)* | Backbone ~4.1 G @ 224 *(full @ 512 NR)* | 512×512 *(or 256)* | P-FF++ / Dolos *(GPUs/hours NR)* | **est.** ~4–7h T4 / ~2–3h L4 *(30k–50k imgs, 20 ep, BS 16)* | **Yes** ([msccnet.py](../../sid_unet/models/msccnet.py)); no upstream `epoch_best.pth` |
+| **`OmniFD`** (`arXiv:2512.01128`) | Omnivore `Swin-T` (~28 M) / `Swin-S` (~50 M) + 3-layer Perceiver `InteractionNeck` + multi-task heads | **~35–60 M est.** *(−63% vs. 4 separate models)* | Local latency **25–65 ms/img** (measured) | 224 (cls) / 299 (spatial) | **4 GPUs**, **20k iters** (FF++/FMLD) or **50k iters** (ForgeryNet); ~50% faster vs. 4 separate nets | **est.** 20k iters: ~3–6h T4 / ~1.5–3h L4; 50k iters: ~8–15h T4 / ~4–7h L4 | **Yes** ([omnifd.py](../../sid_unet/models/omnifd.py)) + **8 GDrive ckpts** |
+| **`SparseViT`** (AAAI 2025) | UniFormer-based sparse-coding ViT | **Exact M NR** | **−80% FLOPs** vs. dense ViT | 512×512 | **200 epochs**, BS 16, Adam (`1e-4 → 1e-7`) | **est.** ~6–12h T4 / ~3–6h L4 *(30k–50k subset; full 955k `DDL-I` needs multi-GPU)* | **Yes** (`configs/experiments/sparsevit/`) |
+| **`TruFor`** (CVPR 2023) | SegFormer `MiT-B2` + DnCNN (`Noiseprint++`) | **68.7 M** | **~255.9 MB** file | 512×512 | **4 × A100 (80 GB)**, **20 epochs**, global BS 512, AdamW `3e-4` | **est.** Fine-tune 30k–50k faces: ~5–10h T4 / ~2–4h L4 *(from scratch: multi-GPU)* | **Yes** (`configs/experiments/trufor/`) |
+| **`Mesorch`** (AAAI 2025) | Hybrid parallel CNN + Transformer (`ConvNeXt` + `SegFormer`) | **85.75 M** *(`Mesorch-P`: **62.24 M**)* | **124.93 GFLOPs** @ 512 *(`Mesorch-P`: **64.82 G**)* | 512×512 | **200 epochs**, AdamW `1e-4`, cosine | **est.** ~10–18h T4 / ~5–9h L4 *(30k–50k subset)* | No |
+| **`IML-ViT`** (2023/2024) | ImageNet MAE `ViT-Base` + edge-supervised decoder | **~86–87 M** | — | 1024×1024 *(or 512)* | **4 × RTX 3090**, **200 epochs** (~12k imgs), AdamW `1e-4` | **est.** ~12–24h T4 / ~6–12h L4 @ 512 *(1024 px impractical on 1× T4)* | No (`configs/experiments/iml` is MaskFormer) |
+| **`MoNFAP-C / -R`** (ACM MM 2025) | `ConvNeXt` (`-C`) / `ResNet` (`-R`) + Mixture-of-Noises + FUP | **~25–88 M** backbone + heads *(total NR)* | — | 512×512 | Distributed `SSSegmentation` on `OFV2` / `FFIW` *(GPUs/hours NR)* | **est.** ~6–14h T4 / ~3–6h L4 *(44k `OpenForensics` train)* | No |
+| **`DeCLIP`** (WACV 2025) | **Frozen** CLIP `ViT-L/14` (~304 M) [+ opt. `RN50`] + trainable `conv-20` decoder | **~304 M total** *(only lightweight `conv-20` trainable; head M NR)* | Fast w/ frozen backbone | 224 / 256 px | Per `Dolos` generator split (9k–30k imgs) *(epochs/GPUs NR)* | **est. (fastest)** ~0.5–2h T4 / ~0.3–1h L4 *(frozen backbone @ 256 px)* | No *(easy to prototype)* |
+| **`DINOv3-LoRA`** (`sid-unet` PR #44/#53) | **Frozen** DINOv3 `ViT-L/16` + LoRA `r=16` on `qkv` + 4-layer decoder *(also `ViT-B` 89 M, `ConvNeXt-S` 53 M, `ViT-S+` 32 M)* | **~304 M total** (LoRA + decoder trainable); `ViT-B`: **89 M** | **1,954 GFLOPs** @ 768 (**308 MB** int8 / 614 MB fp16 / 1,234 MB fp32); `ViT-B`: **620 G** | 512 → 768 px | **Measured:** 12.5k steps @ 512 (BS 12) + 3.5k @ 768 (BS 5) on **1 × L4**; `ViT-B` (10k @ 512 + 2.5k @ 768) = **3.6h measured on 1 × T4** | **Measured:** 1.5k probe ~0.5–1h T4; full 16k ~6–10h L4 *(~10–16h T4 est.)*; `ViT-B` **3.6h T4** | **Yes** (`configs/experiments/dino_lora/`) + private HF ckpts |
+| **`Omni-IML`** (ICLR 2026) | `ConvNeXt-Base` (~88 M) + Modal Gate + LLM interpreter (LoRA) | **~88 M vision + multi-B LLM (LoRA)** | Heavy (LLM branch) | Various / 512 | Multi-domain **Omni-273k** (~12–20 ep/phase) | **est.** Vision-only ~10–18h L4; full MLLM needs **multi-GPU (A100/H100)** | No |
+| **`ForgeryTalker`** (ACL 2026) | Shared visual encoder + Q-Former + dual mask/text decoders | **Multi-B MLLM** *(exact B NR)* | Heavy (VLM + dual decoder) | 512×512 | `MMTT` (152,217 triplets) | **est.** **Multi-GPU (A100-class)**; exceeds 1× T4 unless LoRA-frozen | No |
+
+### Single-GPU practical budget tiering (5–10h Colab/Kaggle budget)
+
+* **Tier 1 (< 2h on T4/L4 — kill tests & probes):** `DeCLIP`-style frozen CLIP/DINO decoder, `DINOv3-LoRA` 1,500-step
+  probes, and `OmniFD` head/LoRA fine-tuning.
+* **Tier 2 (3–10h on T4/L4 — full runs):** `MSCCNet`, `OmniFD` (20k iters), `ForMa` (37 M), `DINOv3-LoRA` full run on
+  L4 (`ViT-B` measured at **3.6h** on T4), and `SparseViT` on a curated 30k–50k face subset.
+* **Tier 3 (Multi-GPU / impractical from scratch on 1× T4):** Full 200-epoch `IML-ViT` @ 1024 px, unsubsampled
+  955k-image `DDL-I` sweeps, and full MLLM trainers (`Omni-IML` LLM branch, `ForgeryTalker`).
+
+---
+
+## 4. Training Set Breakdown: Scale, Splits, Manipulation Share & Disk Size
+
+Detailed training-set statistics for the 10 primary human-face MIL candidates (verified from published papers/tables
+on `2026-12-28`; unverified counts are marked `NR`).
+
+| Dataset | Total Scale | Train / Val / Test Splits | Real vs. Fake (% Fake) | Partial vs. Full Synthesis | Typical Manipulated Area Ratio | Disk Size & Colab/Kaggle Feasibility |
+|---|---|---|---|---|---|---|
+| **`DDL-I`** (Table 3, `arXiv:2506.23292`) | **1,433,000 imgs** | Train **955,000** (156k R / 799k F)<br>Val **238,000** (39k R / 199k F)<br>Test **240,000** (58k R / 182k F) | 253k real / 1.18M fake (**82.3% fake**) | Majority partial (FS, FR, FE, HFF) + Full-Face Synthesis (FFS); exact per-mode ratio `NR` | Variable (single-face + multi-face) | Full DDL (`I + AV`) **~300–500+ GB** → **must shard/subsample** (e.g., 50k–100k Parquet) |
+| **`Dolos`** (Table 1, WACV 2024) | **147,600 imgs** *(20.7k R, 20k full, 106.9k partial)* | See exact Table 1 breakdown below | 14.0% real / 13.6% full-fake / **72.4% partial-inpainted** | Explicit: **20k full-fake** (P2) vs. **106.9k partial** (`Repaint-P2`, `LDM`, `LaMa`, `Pluralistic`) | 256×256 facial attributes (eyes/nose/mouth/hair/skin/glasses; small parts dilated ≤15 px); exact mean % `NR` *(~5–35% rough)* | **~10–25 GB** (`dolos-data.zip`) — **easy** on Colab/Kaggle |
+| **`OpenForensics`** (ICCV 2021) | **115,325 imgs** *(334,136 faces)* | Train **44,122** (85,392 R / 65,972 F faces)<br>Val **7,308** (4,786 / 10,566)<br>Test-Dev **18,895** (21,071 / 28,670)<br>Test-Chal **45,000** (49,218 / 68,452) | 160,476 real / 173,660 forged faces (**52.0% forged faces**; 70,325 fake imgs) | **100% localized multi-face** in authentic Open Images scenes | Small-to-medium multi-face regions in cluttered scenes *(often **<2%–15%**; exact mean % `NR`)* | **~56.4 GB** compressed (Zenodo) — feasible via HF Parquet sharding |
+| **`FaceForensics++`** (ICCV 2019) | **1,000 real + 4,000 fake videos** | Official video split **720 / 140 / 140** *(2,880 fake + 720 real train vids; compact C23 frame splits e.g. ~5,548 / 1,188 / 1,190 imgs)* | 20% real / **80% fake** videos *(often sampled 1:1 per frame)* | **100% localized** swaps & reenactments (4 methods) | **~5%–15%** of full frame *(~40–60% after standard face crop)* | **~2 GB** (C40), **~10 GB** (C23), ~38.5 GB orig. YT, **500 GB–2 TB** raw PNGs |
+| **`ForgeryNet`** (CVPR 2021) | **2,896,062 imgs** + 221,247 videos | **7 : 1 : 2** (Train / Val / Test) | ~1.44M real / ~1.46M fake (**~50% fake**) | Mix of full synthesis + partial attribute/swap (15 methods; masked count `NR`) | Variable (full face to local attribute) | **~496.2 GB** combined — impractical direct download *(GDrive quota limits)* |
+| **`MMTT`** (ACL 2026) | **152,217 samples** | ~**80 / 10 / 10** split | ~23,914 real / **128,303 fake** (**84.3% fake**) | **Localized** face swap, editing, inpainting (`E4S`, `MAT`, `SDXL`) + text reports | Variable 512×512 facial masks *(exact mean % `NR`)* | Reported compact (**< 5 GB** core archive — verify on download) |
+| **`GenFace`** (TIFS 2024) | **~615,000 imgs** *(10k+ fine-grained survey subset)* | Demographically balanced & cross-gen splits | ~100k real / ~515k fake (**~83.7% fake**) | Mix of full-face synth, attribute editing, and face swaps *(partial count `NR`)* | Variable 256–1024 px | **~100+ GB** at full resolution |
+| **`FMLD`** (TIFS 2022) | 40k partial + 40k full synth + real | — | — | **40k partial** (`StarGAN`/`AttGAN` hair & glasses) + 40k full synth (excl. from MIL) | Local hair/glasses attribute regions | Upstream SharePoint currently **HTTP 404** |
+| **`FFHQ-FM`** (2022) | **1,411 fake imgs** | Compact eval / pilot set | — | **100% partial** GAN attribute edits (6 settings) on uncropped FFHQ | Localized face attributes in uncropped scenes | **< 1 GB** *(pilot/eval only)* |
+| **`SEED`** (2025) | **>90,000 imgs** | 3-task sequential provenance | — | **~20,000 partial** (1–4 sequential diffusion edit steps) | Step-wise facial attributes *(area grows across steps 1→4)* | Partial release; disk size `NR` |
+
+### Exact `Dolos` Table 1 breakdown (Tantaru et al., WACV 2024)
+
+| Manipulation Type | Model Family | Generator | Source Dataset | Train | Val | Test |
+|---|---|---|---|---:|---:|---:|
+| **Real** | — | — | CelebA-HQ | 9,000 | 900 | 900 |
+| **Real** | — | — | FFHQ | 9,000 | 900 | — |
+| **Full-Fake** | Diffusion | `P2` | CelebA-HQ | 9,000 | 1,000 | — |
+| **Full-Fake** | Diffusion | `P2` | FFHQ | 9,000 | 1,000 | — |
+| **Partial-Inpainted** | Diffusion | `Repaint-P2` | FFHQ | 30,000 | 3,000 | — |
+| **Partial-Inpainted** | Diffusion | `Repaint-P2` | CelebA-HQ | 30,000 | 3,000 | 8,500 |
+| **Partial-Inpainted** | Latent diffusion | `Repaint-LDM` | CelebA-HQ | 9,000 | 900 | 900 |
+| **Partial-Inpainted** | Fourier conv. | `LaMa` | CelebA-HQ | 9,000 | 900 | 900 |
+| **Partial-Inpainted** | GAN | `Pluralistic` | CelebA-HQ | 9,000 | 900 | 900 |
+
+*(For `Repaint-LDM`, `LaMa`, and `Pluralistic`, all three subsets share the exact same 9k / 900 / 900 CelebA-HQ base
+images and identical masks, giving a clean controlled cross-generator transfer test.)*
+
+---
+
+## 5. Recommended Dataset Portfolios
 
 | Portfolio | Datasets Included | Best For | Access & Licensing | Main Trade-off |
 |---|---|---|---|---|
@@ -237,7 +307,7 @@ and `DDL-I Overall = (AUC + F1 + IoU) / 3`.
 
 ---
 
-## 4. Raw Ideas & Ranked Research Directions
+## 6. Raw Ideas & Ranked Research Directions
 
 ### Raw ideas (diverge before ranking)
 
@@ -342,13 +412,19 @@ and `DDL-I Overall = (AUC + F1 + IoU) / 3`.
 
 ---
 
-## 5. Not Checked & Decisions for the Owner
+## 7. Not Checked & Decisions for the Owner
 
 ### Not checked
 - Direct download / checksum verification of `DDL-I` on ModelScope (`DDLteam/DDL_dataset`), `MMTT` official release
   links, and `SEED` mask completeness (only paper/repo metadata checked via web search on `2026-12-28`).
 - Exact per-cell cross-dataset numbers in `MoNFAP` Table III (`OFV2`/`FFIW` → `Manual-Fake`) and `OmniFD` Table 5
   (`PBCA`/`IINC` on `FF++`/`FMLD`/`ForgeryNet`) — PDFs were not downloaded or parsed locally for those tables.
+- Exact per-mode partial vs. full-synthesis counts inside `DDL-I` (verify against ModelScope manifest).
+- Exact mean/quantile manipulated pixel area percentages on `OpenForensics`, `Dolos`, and `MMTT` (planned as a zero-GPU
+  CPU audit step inside `F1`).
+- Exact aggregate parameter counts for `SparseViT`, `MoNFAP`, `DeCLIP`'s standalone `conv-20` head, and `ForgeryTalker`
+  (not printed in retrieved summaries); all single-GPU T4/L4 training times other than `DINOv3-LoRA` / `ViT-B` are rough
+  estimates pending a 5-minute throughput probe.
 - Legal/license terms for mirroring `Dolos` (`CC BY-NC-SA 4.0`) or `OpenForensics` (`Academic purpose only`) on Hugging
   Face (assume **private** repos unless verified otherwise).
 - Near-duplicate / identity overlap between `CelebA-HQ`/`FFHQ` splits across `Dolos`, `GenFace`, `MMTT`, `DDL-I`, and
