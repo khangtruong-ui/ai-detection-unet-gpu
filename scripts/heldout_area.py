@@ -59,6 +59,7 @@ def main() -> None:
     ap.add_argument("--sources", nargs="+", default=["casia2", "defacto", "opensdi_sd15"])
     ap.add_argument("--size", type=int, default=768)
     ap.add_argument("--limit", type=int, default=400)
+    ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -68,7 +69,7 @@ def main() -> None:
     for name in args.sources:
         with open(f"{args.data_root}/_split_{name}.json") as f:
             x, y = held_out(json.load(f)["val_file"], args.size, args.limit)
-        iou = mean_iou(model, x, y, device, batch=8)
+        iou = mean_iou(model, x, y, device, batch=args.batch)
         area = y.flatten(1).mean(1).numpy()
         result[name] = summary(iou, area)
         if name in ("casia2", "defacto"):
