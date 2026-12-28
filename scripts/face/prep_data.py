@@ -13,6 +13,7 @@ import collections
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -163,6 +164,12 @@ def openforensics(folder: str, splits: dict, rows: list) -> None:
     """Add ``splits`` to ``rows`` and rewrite the index. Zenodo throttles each file, so fetch all parts at once."""
     wanted = [(split, part) for split, (parts, _) in splits.items() for part in parts
               if not os.path.exists(os.path.join(folder, "raw", split, f".{part}"))]
+    with urllib.request.urlopen("https://zenodo.org/api/records/5528418", timeout=60) as r:
+        sizes = {f["key"]: f["size"] for f in json.load(r)["files"]}
+    for _, part in wanted:  # an interrupted download can look finished: compare with the published size
+        path = os.path.join(folder, part)
+        if os.path.exists(path) and os.path.getsize(path) != sizes[part] and not os.path.exists(path + ".aria2"):
+            os.remove(path)
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(lambda w: fetch(ZENODO.format(w[1]), os.path.join(folder, w[1])), wanted))
     for split, (parts, poly_name) in splits.items():
@@ -265,6 +272,9 @@ def ddl(folder: str, keep_every: int = 12) -> None:
                     continue
                 parent, name = os.path.split(os.path.normpath(member.name))
                 if name != "labels.txt":
+                    if not re.fullmatch(r"[0-9a-f]{32}\.\w+", name):  # the archive holds stray tool files
+                        print("skipping", member.name, flush=True)
+                        continue
                     seen += 1
                     if seen % 50000 == 0:
                         print(f"seen {seen} kept {kept} read {stream.raw.pos / 1e9:.1f} GB", flush=True)
