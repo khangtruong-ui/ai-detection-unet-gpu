@@ -35,7 +35,8 @@ def fetch(url: str, path: str) -> str:
     if os.path.exists(path) and not os.path.exists(path + ".aria2"):
         return path
     if not shutil.which("aria2c"):
-        run("apt-get -qq install -y aria2 >/dev/null || (apt-get -qq update >/dev/null && apt-get -qq install -y aria2 >/dev/null)")
+        apt = "apt-get -qq -o DPkg::Lock::Timeout=900"  # parallel preps install it at the same time
+        run(f"{apt} update >/dev/null 2>&1; {apt} install -y aria2 >/dev/null")
     run(f"aria2c -q -c -x8 -s8 -m0 --retry-wait=15 --auto-file-renaming=false --allow-overwrite=true "
         f"-d '{os.path.dirname(path)}' -o '{os.path.basename(path)}' '{url}'")
     return path
