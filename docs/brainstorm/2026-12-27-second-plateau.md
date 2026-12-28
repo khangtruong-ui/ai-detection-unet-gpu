@@ -1,5 +1,9 @@
 # Second plateau: what is left (2026-12-27)
 
+**Update 2026-12-28: the kill tests below have been run** ([results](../second_plateau_kill_tests.md)). D8, D9 and D3
+failed their rules and D7 was stopped at step 0; D6 found that routing helps on unseen sets and marks many more
+authentic pictures, and a gate added against that missed its bar on dev. The rest of this note is the proposal as written before those runs.
+
 Proposals only. Nothing was trained and no GPU was used for this note. The numbers in section 1 come from cached
 probability maps, analysed on a Colab CPU runtime, **dev images only** (520 with an edit, 40 per sub-dataset).
 

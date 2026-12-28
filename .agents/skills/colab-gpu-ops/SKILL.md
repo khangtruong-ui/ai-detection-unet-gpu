@@ -104,3 +104,14 @@ colab stop -s sid                            # ALWAYS
 - `colab ssh` without `~/.ssh/id_*`: make a throwaway key (`ssh-keygen -t ed25519 -N '' -f <scratch>/vmkey`) and pass
   `-i`. It works while the kernel is busy, so it can stop a job inside a blocking runner.
 - `hf download` needs one `--include` per pattern; further bare values are read as file names and the include is dropped.
+
+## Field notes (kill-test session, T4 high-mem, 28 Dec 2026)
+- `--gpu T4 --high-mem` (8 vCPU, 50 GB RAM, 2.17 units/hr) was free when L4 answered 503.
+- A job runner plus job files uploaded with `colab upload` lets you add, skip or reorder work after reading each result.
+  A job that **waits** (for a background download) blocks the queue and leaves the GPU idle: order it after GPU work, or
+  stop it with `colab ssh -i <throwaway key>` and requeue it.
+- While one model holds part of the T4, a second small inference (ViT-L at 768 px, batch 2) fits beside it over
+  `colab ssh`.
+- Do not `colab upload` over a tracked file in the runtime's clone and `git pull` there later: the pull aborts.
+  Push first and pull, or `git checkout` the file before pulling.
+
