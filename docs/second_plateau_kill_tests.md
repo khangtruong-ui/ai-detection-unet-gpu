@@ -63,8 +63,8 @@ gap to FOCAL is not in small edits. Over the six sets where FOCAL wins (dev, 240
 | 15 to 40 % | 82 | 0.838 | 0.615 | 52 % |
 | 40 % or more | 29 | 0.572 | 0.325 | 20 % |
 
-`HiFi_IFDL` (median edit 39 % of the picture) and `Columbia_Gray` (28 %) are large edits from sources the training mix
-does not contain. So step 0 says that **more CASIA- or DEFACTO-like data** is unlikely to help. It says nothing about
+`HiFi_IFDL` (median edit 39 % of the picture) and `Columbia_Gray` (28 %) are mostly large edits. The training mix has no
+dedicated face source and nothing like Columbia's uncompressed splices. So step 0 says that **more CASIA- or DEFACTO-like data** is unlikely to help. It says nothing about
 face-swap or uncompressed-splice data.
 
 ## 4. D6: sets nothing here had scored
@@ -101,7 +101,8 @@ remain. Specialist at 768 px with flip TTA unless stated.
 | over 1 %, benchmark sources | 588 | 99 % | 39 % | 69 % |
 | over 1 %, faces | 398 | 100 % | 49 % | 83 % |
 
-FOCAL marks something on every authentic picture (its clustering always splits the image in two).
+FOCAL marks something on every authentic picture. FOCAL is built on two-way clustering of pixel features, which is the
+likely reason; this was not checked.
 
 ### The decision rule
 
