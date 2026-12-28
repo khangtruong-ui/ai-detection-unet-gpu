@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 """Fine-tune a ``dino_lora`` localizer on one face benchmark split and score it with that benchmark's metrics.
 
-A data spec is ``name[:split[:group,group]]`` over the ``index.jsonl`` files of ``prep_data.py``; a group matches
-as a substring. ``--steps 0`` scores the starting checkpoint unchanged (zero-shot)::
+A data spec is ``name[:split[:group,group]]`` over the ``index.jsonl`` files of ``prep_data.py``; groups match
+exactly. ``--steps 0`` scores the starting checkpoint unchanged (zero-shot)::
 
     python scripts/face/probe.py --run dolos_ldm --train dolos:train:celebahq/ldm --steps 1200 \
         --val dolos:valid:celebahq/ldm --test dolos:test:celebahq/ldm dolos:test:celebahq/lama
@@ -43,7 +43,7 @@ def load_rows(root: str, spec: str) -> list:
         rows = [json.loads(line) for line in f]
     wanted = groups.split(",") if groups else None
     out = [r for r in rows if (not split or r["split"] == split)
-           and (not wanted or any(g in r["group"] for g in wanted))]
+           and (not wanted or r["group"] in wanted)]
     if not out:
         raise SystemExit(f"no rows for {spec}; groups are {sorted({(r['split'], r['group']) for r in rows})}")
     return sorted(out, key=lambda r: r["image"])
