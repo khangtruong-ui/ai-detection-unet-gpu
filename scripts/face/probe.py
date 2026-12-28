@@ -63,8 +63,10 @@ def open_pair(row: dict):
 
 
 class Train(Dataset):
-    def __init__(self, rows, size, length, seed):
-        self.rows, self.size, self.length, self.seed = rows, size, length, seed
+    """Random draws; with several pools (one per ``--train`` spec) each pool is equally likely."""
+
+    def __init__(self, pools, size, length, seed):
+        self.pools, self.size, self.length, self.seed = pools, size, length, seed
 
     def __len__(self):
         return self.length
@@ -72,8 +74,9 @@ class Train(Dataset):
     def __getitem__(self, i):
         rng = random.Random(self.seed * 1_000_003 + i)
         for _ in range(20):
+            rows = self.pools[rng.randrange(len(self.pools))] if len(self.pools) > 1 else self.pools[0]
             try:
-                return to_tensors(*augment(*open_pair(self.rows[rng.randrange(len(self.rows))]), self.size, rng))
+                return to_tensors(*augment(*open_pair(rows[rng.randrange(len(rows))]), self.size, rng))
             except (OSError, ValueError):
                 continue
         raise RuntimeError("twenty unreadable training images in a row")
@@ -224,11 +227,11 @@ def main() -> None:
     history, result = [], {"args": vars(args), "gpu": torch.cuda.get_device_name()}
 
     if args.steps:
-        rows = [r for spec in args.train for r in load_rows(args.root, spec)]
+        pools = [load_rows(args.root, spec) for spec in args.train]
         val = load_rows(args.root, args.val) if args.val else []
         random.Random(0).shuffle(val)
         val = val[:args.val_images]
-        print(f"train rows {len(rows)} val rows {len(val)}", flush=True)
+        print(f"train rows {[len(p) for p in pools]} val rows {len(val)}", flush=True)
         named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
         lora = [p for n, p in named if n.endswith(("lora_A", "lora_B"))]
         head = [p for n, p in named if not n.endswith(("lora_A", "lora_B"))]
@@ -241,7 +244,7 @@ def main() -> None:
         dtype = amp_dtype()
         scaler = torch.amp.GradScaler("cuda", enabled=dtype == torch.float16, init_scale=2.0 ** 12)
         ema = copy.deepcopy([p.detach() for _, p in named])
-        loader = DataLoader(Train(rows, args.size, args.steps * args.batch, args.seed), batch_size=args.batch,
+        loader = DataLoader(Train(pools, args.size, args.steps * args.batch, args.seed), batch_size=args.batch,
                             num_workers=args.workers, pin_memory=True, prefetch_factor=4)
         start, seen = time.time(), 0.0
         model.train()
