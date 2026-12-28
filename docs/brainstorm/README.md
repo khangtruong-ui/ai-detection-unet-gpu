@@ -29,6 +29,8 @@ not always on the same images or ground truth.
 | Native picture to the specialist (PR 47) | specialist reads the file at 768 px instead of the loader's 512 px image | +0.016 on eval, no training. The only gain since routing | end-to-end run on 560 images only |
 | Learned pixel fusion (2026-12-27 note) | boosted trees over FOCAL, specialist and `dino_hook` maps, 5-fold on dev | 0.702 against 0.712 routed. **Closed** | 520 dev images, one feature set |
 | Region verification (2026-12-27 note) | oracle only: delete every predicted region that misses the edit | ceiling +0.006, **not built** | dev, current routed masks |
+| Cheaper input and file (PR 53, [results](../specialist_compression.md)) | flip TTA off, lower resolution, 8-bit weights | 768 px without TTA: half the specialist compute, routed -0.004; 8-bit file 308 MB, routed -0.006. Config added, **default unchanged** | eval, 1,660 images; authentic-picture false alarms not checked; routed speed barely moves (FOCAL sets it) |
+| Smaller specialist network (PR 53) | fewer blocks, narrower MLPs, ViT-B / ViT-S+ / ConvNeXt, distillation | first 18 blocks -0.047 alone, ViT-B -0.132: both worse than lowering the resolution. **Closed at these budgets** | at most about 3.6 h of training, one seed; narrower MLPs, dropped blocks, ViT-S+ and ConvNeXt only screened for 1,500 steps |
 
 Idle models: Hub reports on the full 17,929-row split, before the ground-truth fix (not comparable with the rows above,
 but far below them): Noise-RAG 0.124, ForensicMoE v2 0.256. The DiffusionDiff and IML checkpoint repos hold no

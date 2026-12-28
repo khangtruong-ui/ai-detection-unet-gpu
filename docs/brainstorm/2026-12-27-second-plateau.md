@@ -1,7 +1,10 @@
 # Second plateau: what is left (2026-12-27)
 
-Proposals only. Nothing was trained and no GPU was used. The numbers in section 1 come from cached probability maps,
-analysed on a Colab CPU runtime, **dev images only** (520 with an edit, 40 per sub-dataset).
+Proposals only. Nothing was trained and no GPU was used for this note. The numbers in section 1 come from cached
+probability maps, analysed on a Colab CPU runtime, **dev images only** (520 with an edit, 40 per sub-dataset).
+
+Updated 2026-12-28 with the [specialist compression study](../specialist_compression.md) (PR 53): measured
+throughput for D6 and D7, its paired-CI scorer for D7, and a per-sub-dataset split of each model alone.
 
 ## Short version
 
@@ -13,6 +16,10 @@ analysed on a Colab CPU runtime, **dev images only** (520 with an edit, 40 per s
   DEAL-300K 0.60, against 0.71 to 0.83 on OpenSDI).
 * **False positives are 56 % of the lost IoU**, mostly spill attached to the true edit: deleting every wrong region
   outright would gain only +0.006.
+* **FOCAL still beats the specialist on six of the 13 sets**, all classic manipulation or face editing
+  (`HiFi_IFDL` by 0.33, Columbia by 0.19).
+* **A smaller specialist would not speed up the routed system much** (PR 53): FOCAL sets its speed, so retiring FOCAL
+  (D7) is the route to a large speed-up.
 * **The owner's Hub holds evaluation sets no file in this repository mentions**, including authentic pictures from the
   benchmark's own sources.
 * Proposed: an **unused-sets scorecard** (D6) and **mask snapping with SAM 2** (D8), both inference only, then a
@@ -52,6 +59,29 @@ The 42 no-evidence images are mostly `COCO_Inpaint` (11), `HiFi_IFDL` (10), `NIS
 Weakest sets, routed: `COCO_Inpaint` 0.440, `HiFi_IFDL` 0.447, `OpenSDID_SDXL` 0.651, `NIST16` 0.656. The router
 takes FOCAL on 165 of 520 images; far false positives are 42 % of the lost IoU there and 30 % where it takes the
 specialist.
+
+### Each model alone, by sub-dataset
+
+Same maps and post-processing, scored with `scripts/compress_score.py` from PR 53. 40 images per set.
+
+| Sub-dataset | FOCAL v5 | Specialist | `dino_hook` | Specialist - FOCAL |
+|---|---:|---:|---:|---:|
+| HiFi_IFDL | 0.522 | 0.195 | 0.174 | -0.326 |
+| Columbia_Gray | 0.972 | 0.781 | 0.733 | -0.192 |
+| CASIA_V2 | 0.846 | 0.729 | 0.733 | -0.117 |
+| CASIA_V1 | 0.836 | 0.721 | 0.633 | -0.115 |
+| IMD2020_RealLife | 0.620 | 0.524 | 0.505 | -0.097 |
+| NIST16 | 0.545 | 0.504 | 0.608 | -0.041 |
+| CocoGlide | 0.478 | 0.812 | 0.834 | +0.334 |
+| SAGI-D | 0.470 | 0.825 | 0.800 | +0.355 |
+| COCO_Inpaint | 0.024 | 0.479 | 0.391 | +0.455 |
+| OpenSDID_SDXL | 0.187 | 0.674 | 0.601 | +0.487 |
+| OpenSDID_Flux.1 | 0.207 | 0.727 | 0.678 | +0.519 |
+| OpenSDID_SD1.5 | 0.130 | 0.730 | 0.594 | +0.600 |
+| IMD2020 | 0.053 | 0.721 | 0.677 | +0.668 |
+
+A specialist that matched FOCAL on the first six sets and lost nothing elsewhere would score about 0.716 alone, against
+0.712 routed. `HiFi_IFDL` is over a third of that difference. This is a target, not a measured ceiling.
 
 ### In-domain against benchmark
 
@@ -98,6 +128,7 @@ IML repos hold no cross-evaluation report. No model repo for GAP-SAM, SAM3 or th
 | Exchange-paired training (D5) | Shift | parked: needs source originals |
 | Score on the unused sets | Jump | **D6** |
 | Reconstruction residual (D3) | Jump | kept, prior lowered |
+| Smaller or cheaper specialist | Shift | **closed by PR 53**: no smaller network beat lowering the resolution |
 | Region verifier (small model or VLM re-inspects regions) | Jump | dropped: deletion ceiling +0.006 |
 | Trained image-level head to gate authentic pictures | Jump | after D6 measures the same-source rate |
 
@@ -112,7 +143,10 @@ IML repos hold no cross-evaluation report. No model repo for GAP-SAM, SAM3 or th
 * **Why it may differ:** D2 used authentic pictures from other sources, and its unseen-generator half was never run.
 * **Kill test (about 1 GPU-hour on a T4):** hash-audit against the training sources first. Then about 100 tampered
   images each from CIMD, DIS25k, Diffseg30k, DiverseInp, TAMPCOCO and TGIF, about 700 authentic ones matched to the
-  benchmark's sources, and 400 each from TFIF and TFIR; FOCAL, specialist and routed.
+  benchmark's sources, and 400 each from TFIF and TFIR; FOCAL, specialist and routed. At PR 53's routed rate on a T4
+  (0.69 images/s) these 2,100 images take about 51 minutes of inference.
+* **Also report, outside the decision rule:** the specialist without flip TTA (about 6 more minutes). PR 53 passed it
+  on MVSS-v1 but did not check its false alarms on authentic pictures.
 * **Decision rule, fixed now:** if the specialist alone beats routed on the pooled tampered images (paired CI above
   zero), or routed marks at least 20 points more authentic pictures, the routed default is reconsidered and D7 moves up.
 * **Cost if it matters:** evaluation configs only.
@@ -122,17 +156,23 @@ IML repos hold no cross-evaluation report. No model repo for GAP-SAM, SAM3 or th
 ### D7. Teach the specialist what FOCAL is still needed for (Shift: data)
 * **Hypothesis:** adding spliced, copy-moved and face-blended pictures with exact masks raises the specialist alone
   by at least 0.02 on dev without costing the other sets more than 0.01.
-* **Targets:** the 0.064 that FOCAL is worth, `HiFi_IFDL` and `NIST16`. Ceiling: **guess**. Break-even with routing
-  needs the whole 0.064; if reached, one model replaces two (about 4x faster, fewer false alarms).
+* **Targets:** the 0.064 that FOCAL is worth, mostly `HiFi_IFDL`, Columbia and CASIA. Ceiling: **guess**. Break-even with routing
+  needs the whole 0.064; if reached, one model replaces two (fewer false alarms, and on a T4 by PR 53's rates 4.3x
+  faster with flip TTA, 0.69 to 3.0 images/s, or 7.7x without, 0.78 to 6.0).
 * **Why it may differ:** broad data gave the only large jump. The trainer has no splice or copy-move synthesis, and
   no mix has a dedicated face source. `HiFi_IFDL` is face swapping (FaceShifter, per the TICDF card for its copy).
+  It has the largest gap to FOCAL, so report it and the other five sets where FOCAL wins (section 1) separately.
 * **Step 0 (minutes, inference only):** split the held-out CASIA-v2 and DEFACTO IoU by edit area. If the loss is all
   in tiny edits, more data of this kind is unlikely to help; say so and stop.
 * **Kill test (about 1 GPU-hour on an L4):** 1,500 steps from `vitl_lora_ft768` with synthesized edits added. **Drop
   if** specialist-alone dev IoU gains under 0.02 or the paired CI includes zero.
+* **Scoring:** run `scripts/probe_cache.py --image-size 768 --tta --sets dev` on the current and the new checkpoint,
+  then `scripts/compress_score.py --split dev --primary v5 --reference <current> --variants <new>`. It prints the paired
+  CI alone and routed, and `--out` saves the per-sub-dataset IoU.
 * **Cost if it passes:** a full fine-tune, about 2 to 4 GPU-hours (guess).
 * **Risks:** DEFACTO and CASIA are already in the mix and still fit badly; synthetic splices may teach the synthesis
-  and not the forgery; face sources have licence terms, and FFHQ/CelebA overlap `HiFi_IFDL` sources.
+  and not the forgery; face sources have licence terms, and FFHQ/CelebA overlap `HiFi_IFDL` sources. One seed: PR 53
+  found 1,500-step differences of 0.01 to 0.02 mean little, and the paired CI covers image sampling, not the seed.
 
 ### D8. Snap the mask to object boundaries (Shift: inference procedure)
 * **Hypothesis:** much of the spill and of the wrong cuts goes away when the routed mask is re-decoded by a
@@ -175,7 +215,6 @@ Refinements get only D9, which costs no GPU time.
 ## 5. Not checked
 
 * The unused sets: contents beyond their cards, overlap, licences.
-* FOCAL's and the specialist's per-sub-dataset IoU on dev (only routed was broken down).
 * No literature search in this round.
 * Zoom crops were not part of the diagnosed system.
 * 40 images per sub-dataset on dev: per-set figures are rough.
@@ -192,4 +231,6 @@ cp $H/hook/evaluation/probes/{gt_dev,prob_v5_dev,prob_hook768_dev}.npz $H/lsm/ev
 S=.agents/skills/research-brainstorm/scripts
 PYTHONPATH=$PWD python $S/diagnose_probes.py --probes $M --baseline v5 --expert base --extra hook768 ftzoom
 PYTHONPATH=$PWD python $S/stack_probe.py --probes $M --baseline v5 --expert base --extra hook768
+PYTHONPATH=$PWD python scripts/compress_score.py --probes $M --split dev --primary v5 --reference base \
+   --variants v5 hook768 --out dev_per_dataset.json   # per-sub-dataset table
 ```

@@ -49,6 +49,12 @@ Use the newest probe repo and model names (ledger; `base` is the specialist on t
 maps: `scripts/probe_cache.py` needs a GPU, so say the diagnosis is missing. `stack_probe.py` answers whether a learned
 pixel combiner beats routing; run it again when the set of models changes.
 
+Each model alone by sub-dataset (shows where one model still needs another), and paired CIs for a kill test:
+```bash
+PYTHONPATH=$PWD python scripts/compress_score.py --probes <maps> --split dev --primary v5 --reference base \
+  --variants v5 hook768 --out per_dataset.json
+```
+
 Also compare the training `history.json` of the newest checkpoint: `dev_iou` over steps (still rising?) and
 `source_val_iou` per training source (does it fit its own data?).
 
@@ -104,6 +110,8 @@ If the path is stalled, Refine gets at most a third of the proposed budget.
 4. Ask the owner which direction to fund. Do not start one unasked.
 
 ## Field notes
+- `KhangTruong/local-stats-localizer` is private: put the HF token on the runtime before downloading
+  (`colab upload -s <name> ~/.cache/huggingface/token /root/.cache/huggingface/token`).
 - `diagnose_probes.py` needs `PYTHONPATH=$PWD` when `sid_unet` is not installed on the runtime.
 - The Hub holds more than the repo mentions: list `KhangTruong` models and datasets (`HfApi().list_models(author=...)`;
   `hf repos ls` answered 403 with this token) and read their reports and cards before proposing a new benchmark or model.
