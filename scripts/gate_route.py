@@ -23,6 +23,7 @@ def main() -> None:
     ap.add_argument("--primary", default="v5")
     ap.add_argument("--expert", default="base")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--audit", default=None, help="unused_sets.py audit: drop its training duplicates (hamming <= 2)")
     args = ap.parse_args()
 
     post = MaskPostProcessor(min_area=64, fill_holes=True, max_hole_size=256, morphology="open_close",
@@ -33,9 +34,14 @@ def main() -> None:
         out, _ = post.process_batch_binary_np((p >= 0.5).astype(np.uint8)[None, None], collect_stats=False)
         return out[0, 0]
 
+    drop: tuple = ()
+    if args.audit:
+        with open(args.audit) as f:
+            drop = tuple(json.load(f)["overlap"]["2"]["rows"])
     result = {"area": args.area}
     for split in args.splits:
-        gt, _, probs = load_split(args.probes, split, [args.primary, args.expert])
+        # the audit's row numbers belong to the unused-sets parquet: pass it only with that split
+        gt, _, probs = load_split(args.probes, split, [args.primary, args.expert], drop)
 
         def one(i: int):
             a, b = (probs[n][i].astype(np.float32) / 255.0 for n in (args.primary, args.expert))
