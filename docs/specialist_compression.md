@@ -10,8 +10,9 @@ Run on 27 December 2026 on one Colab T4 (high-RAM shape, fp16).
   8-bit weights make the file 4x smaller (308 MB) for almost nothing. Together they pass the bar, with no training.
 * **More compression is available by lowering resolution, at a price:** 3.1x less compute for -0.012 (640 px), 7x for
   -0.023 (448 px), 10x for -0.037 (384 px).
-* **Every smaller network tested is worse than the full one at a lower resolution**, at equal or lower cost: cutting
-  blocks, narrowing MLPs, ViT-B, ViT-S+ and ConvNeXt-Small.
+* **No smaller network beat simply lowering the resolution.** The two carried furthest (first 18 blocks, ViT-B) are both
+  worse than the full model at a lower resolution that costs less. Narrower MLPs, dropped blocks, ViT-S+ and
+  ConvNeXt-Small were only screened for 1,500 steps on dev, and were further behind.
 
 **Bar, fixed before any run:** at least 2x less compute, and at most 0.01 IoU lost on the 1,660 eval images, both for
 the specialist alone and routed with FOCAL v5. Choices were made on the 520 dev images.
