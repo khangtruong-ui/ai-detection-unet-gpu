@@ -9,8 +9,9 @@ description: >-
 
 # Research Brainstorm
 
-A thinking session. It ends in a **draft PR** that a human can steer. Running the chosen direction
-is a separate task (`research-experiment`).
+A thinking session. It ends in a PR that a human can steer (draft while you work on it, ready when the note is
+finished). Running a direction is a separate task (`research-experiment`); when the owner asks for it, continue on the
+same PR.
 
 ## Rules
 - No training, no GPU allocation, no changes to `sid_unet/` or `configs/`. A Colab/Kaggle **CPU** runtime for analysis is
@@ -102,11 +103,12 @@ before quoting its numbers, and mark anything seen only as a search snippet.
 Rank by ceiling x plausibility / cost. Recommend a **portfolio**: at least one Shift and one Jump.
 If the path is stalled, Refine gets at most a third of the proposed budget.
 
-## 6. Ship as a draft PR
+## 6. Ship as a PR
 1. Reuse an open brainstorm PR if there is one; otherwise branch `research/brainstorm-<topic>`.
 2. Write `docs/brainstorm/<YYYY-MM-DD>-<topic>.md` and update the ledger in `docs/brainstorm/README.md`.
 3. `gh pr create --draft`. Body: what is stalled and the evidence, the ranked directions, the first
    kill test, and what was **not** checked. Documents only (skill scripts are fine). Do not merge it.
+   When the note is complete, `gh pr ready <n>` (draft and body-vs-comment rules: `testing-and-pr-workflow`).
 4. Ask the owner which direction to fund. Do not start one unasked.
 
 ## Field notes

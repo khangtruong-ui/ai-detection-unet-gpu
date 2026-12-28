@@ -82,6 +82,14 @@ gh pr list --head "$CURRENT_BRANCH" --state open
 
 - **If an open PR already exists for the current branch**: Push your commits to the same branch and update the existing PR title/body (`gh pr edit`) or post a structured update comment (`gh pr comment`). **Never open a duplicate PR.**
 - **If no PR exists** (and the user did not ask to push directly to `main`): Create a clean feature/fix/research branch, push it, and open a PR with `gh pr create`.
+- **Draft while unfinished, ready when finished.** Open PRs with `gh pr create --draft`. When you resume work on a ready
+  PR, move it back first: `gh pr ready <n> --undo`. Run `gh pr ready <n>` only when the planned work is done: results
+  written up and pushed, runtimes released, nothing still running. If you stop early, leave it draft and say what is
+  left.
+- **Body or comment?** The body is the **current state** (verdict, main table, what is open, what was not checked):
+  rewrite it when a conclusion changes, do not append "Updated ..." sections. Use a **comment** (`gh pr comment`) for
+  what belongs to a point in time: a plan with its drop rules before the runs, one batch of results, a dropped
+  experiment and why, long side tables. A reader should get the verdict from the body alone.
 - Before pushing, run `git status` and `git diff --stat` to ensure no stray checkpoints, logs, or ad-hoc root JSON files are staged.
 
 ## Field notes

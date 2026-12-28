@@ -49,7 +49,8 @@ of `kernels push`: errors such as a session limit are printed there.
 While waiting, do work that needs no GPU: tests, docs, the PR draft, analysis scripts.
 
 ## 3. Make the session heavy enough to be worth the wait
-Once you hold a GPU, do not spend it on one tiny run. Queue **useful** work, most important first:
+Once you hold a GPU, do not spend it on one tiny run. Queue **useful** work, most important first (useful means a
+decision still depends on it: drop queued stages that earlier results no longer support, `experimental-design`):
 1. The main training run (after a short smoke step so it fails fast).
 2. Cross-eval of baseline and candidate (`sid-cross-eval`).
 3. Ablations, extra seeds, threshold or post-processing sweeps.
