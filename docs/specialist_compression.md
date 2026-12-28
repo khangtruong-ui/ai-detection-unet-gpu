@@ -38,6 +38,11 @@ mean IoU with the protocol post-processing from cached maps, with paired bootstr
 | 384 px, no TTA | 395 | 9.9x | 29 | 1,234 MB | -0.0369 [-0.0443, -0.0292] | -0.0399 [-0.0474, -0.0323] | fails |
 | 320 px, no TTA | 269 | 14.5x | 42 | 1,234 MB | -0.0537 [-0.0625, -0.0447] | -0.0565 [-0.0655, -0.0477] | fails |
 
+**End to end** (`sid-cross-eval`, MVSS-v1 protocol, 40 images per sub-dataset, 560, T4, fp16): the routed native
+config scores 0.7164 with TTA (the value on record for it) and **0.7188 without**
+(`focal_dinov3_native_notta.yaml`; F1 0.790, AUROC 0.950). Unpaired 95 % intervals are about ±0.025, so this shows the
+config works and is level, not that it is better; the paired evidence is the offline -0.0040.
+
 Throughput with TTA is the one-pass figure halved. The low sizes lose more on eval than on dev (448 px: -0.013 alone on
 dev), so size them on eval-like data.
 
@@ -139,6 +144,12 @@ T=hf://KhangTruong/focal-v6-specialist:vitl_lora_ft768/checkpoint_best.pt
 python scripts/probe_cache.py --data-dir crosstest --out probes --sets dev eval --image-size 448 --model low448=$T
 python scripts/compress_score.py --probes probes --split eval --reference base --variants low448
 python scripts/compress_profile.py --sizes 448 768 --out profile.json teacher=$T
+
+# end to end
+sid-cross-eval --cross-configs configs/cross-eval/MVSS-v1-protocol.yaml \
+  --model-configs configs/experiments/routed/focal_dinov3_native.yaml \
+    configs/experiments/routed/focal_dinov3_native_notta.yaml \
+  --samples-per-dataset 40 --override data.dataset_name=crosstest --no-detach --force
 
 # 8-bit file, and back to a checkpoint
 python scripts/compress_quant.py --model $T --bits 8 --pack specialist_int8.pt
