@@ -19,7 +19,7 @@ import tarfile
 import time
 import urllib.request
 import zipfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 from PIL import Image, ImageDraw
 
@@ -159,8 +159,12 @@ def _render(task):
     return name, path, mask.getbbox() is not None
 
 
-def openforensics(folder: str, splits: dict) -> None:
-    rows = []
+def openforensics(folder: str, splits: dict, rows: list) -> None:
+    """Add ``splits`` to ``rows`` and rewrite the index. Zenodo throttles each file, so fetch all parts at once."""
+    wanted = [(split, part) for split, (parts, _) in splits.items() for part in parts
+              if not os.path.exists(os.path.join(folder, "raw", split, f".{part}"))]
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(lambda w: fetch(ZENODO.format(w[1]), os.path.join(folder, w[1])), wanted))
     for split, (parts, poly_name) in splits.items():
         raw, masks = os.path.join(folder, "raw", split), os.path.join(folder, "masks", split)
         os.makedirs(raw, exist_ok=True)
@@ -203,9 +207,8 @@ def openforensics(folder: str, splits: dict) -> None:
 OF_SPLITS = {
     "train": (["Train_part_1.zip", "Train_part_2.zip"], "Train_poly.json"),
     "test": (["Test-Dev_part_1.zip", "Test-Dev_part_2.zip"], "Test-Dev_poly.json"),
-    "challenge": (["Test-Challenge_part_1.zip"], "Test-Challenge_poly.json"),
-    "valid": (["Val.zip"], "Val_poly.json"),
 }
+OF_LATER = {"challenge": (["Test-Challenge_part_1.zip"], "Test-Challenge_poly.json")}
 
 
 # --------------------------------------------------------------------------- DDL-I (OOD test only)
@@ -305,7 +308,10 @@ def main() -> None:
     folder = os.path.join(args.root, args.name)
     os.makedirs(folder, exist_ok=True)
     if args.name == "openforensics":
-        openforensics(folder, OF_SPLITS)
+        rows = []
+        openforensics(folder, OF_SPLITS, rows)
+        print("READY train+test", flush=True)
+        openforensics(folder, OF_LATER, rows)
     else:
         {"dolos": dolos, "mmtt": mmtt, "ddl": ddl}[args.name](folder)
     print("DONE", args.name, flush=True)
