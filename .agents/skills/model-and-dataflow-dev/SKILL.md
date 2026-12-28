@@ -42,6 +42,15 @@ Use this runbook when integrating a model from a paper or modifying dataset pipe
   - Backward pass / gradient flow to all intended trainable parameters (and confirming frozen parameters remain frozen).
   - Checkpoint save/reload parity if custom state-dict logic is used.
 
+### Field notes: making a model smaller (`docs/specialist_compression.md`, Dec 2026)
+- Try the cheap levers first: TTA off, then input size, then 8-bit weight storage (`scripts/compress_quant.py`). On the
+  DINOv3 specialist they beat every network cut (fewer blocks, narrower MLPs, ViT-B / S+ / ConvNeXt students).
+- Screens of 1,500 steps rank warm-started cuts, not from-scratch students (those are still climbing).
+- A loss that stays flat with a near-zero spread of predictions **between images** is collapse: full fine-tuning of
+  DINOv3 ConvNeXt-Small did that at backbone rate 1e-4 and trained at 2e-5. A synthetic two-image overfit did not show
+  it; probe with real training batches.
+- Distilling from a large teacher online doubled step time on a T4 and did not help ViT-B at 1,500 steps.
+
 ---
 
 ## Part B: Modifying Data Flows & Dataset Conditions
