@@ -47,6 +47,23 @@ without violating project protocols or burning GPU quota unnecessarily.
 > locally and review `controller-machine-guard` / `gpu-capacity-wait` if using
 > Colab or Kaggle.
 
+## Prune by results (drop what the evidence no longer supports)
+
+Order the queue so that the cheapest result that could cancel a more expensive run comes first, and re-read the queue
+after every result.
+
+- Fix each experiment's drop rule **before** it runs, and name what else its outcome cancels.
+- Before launching the next one, ask: do the results so far still support it? If its premise failed (a ceiling is below
+  the bar, a diagnostic says the cause is elsewhere, a parent kill test failed), **do not run it**.
+- Cheap is not a reason to run it: an experiment whose outcome changes no decision is skipped.
+- Report every skipped experiment with the result that cancelled it, so it is not mistaken for "not done yet".
+- Do not prune on a weak signal: a short or underpowered run that found nothing does not cancel a different mechanism.
+- A diagnostic may cancel a run only if it measures **the loss that run targets**. If it turns out not to (seen in
+  2026-12: held-out loss was in tiny edits, the benchmark gap in large ones), keep the fixed rule's outcome, say what it
+  does not cover, and let the owner decide.
+- Before fixing a threshold, look at the baseline's value and check the rule **can fire** ("20 points more pictures
+  marked" cannot when the baseline already marks 91 %).
+
 ## Experimental Blueprint Template (Required — 8 Sections)
 
 ```markdown

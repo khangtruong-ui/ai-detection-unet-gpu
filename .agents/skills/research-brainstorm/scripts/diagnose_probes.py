@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, binary_erosion
+from scipy.ndimage import binary_dilation, binary_erosion, label as label_regions
 from scipy.stats import rankdata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
@@ -27,6 +27,7 @@ from sid_unet.postprocessing import MaskPostProcessor  # noqa: E402
 
 THRESHOLDS = (0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
 BAND_PX = 5
+FAR_PX = 16
 MIN_IMAGES = 1
 
 
@@ -73,6 +74,11 @@ def main() -> None:
         single = {n: iou(p, g) for n, p in preds.items()}
         stack = np.stack([preds[n] for n in names])
         pair = stack[:2]
+        p = preds[pick]
+        union = max(int((p | g).sum()), 1)
+        regions = label_regions(p, structure=np.ones((3, 3)))[0]
+        touching = np.unique(regions[g & p])
+        kept = np.isin(regions, touching[touching > 0])
         band = binary_dilation(g, iterations=BAND_PX) & ~binary_erosion(g, iterations=BAND_PX)
         return {
             "dataset": str(datasets[i]),
@@ -88,6 +94,15 @@ def main() -> None:
             "auroc": auroc(maps[pick], g),
             "no_band": iou(preds[pick], g, ~band),
             "inverse": iou(~preds[pick], g),
+            # 1 - IoU = (false positives + false negatives) / union
+            "fp": float((p & ~g).sum()) / union,
+            "fn": float((g & ~p).sum()) / union,
+            "fp_far": float((p & ~binary_dilation(g, iterations=FAR_PX)).sum()) / union,
+            "hit_nothing": not (p & g).any(),
+            "empty": not p.any(),
+            # ceiling of a verifier that can only delete whole predicted regions
+            "oracle_drop_regions": iou(kept, g),
+            "picked": pick,
         }
 
     todo = [i for i in range(len(gt)) if gt[i].any()]
@@ -107,7 +122,8 @@ def main() -> None:
     print(f"split={args.split} images_with_an_edit={n} routed={args.baseline}|{args.expert}\n")
     print("== systems and ceilings (mean IoU) ==")
     for key in [f"iou:{m}" for m in names] + ["routed", "oracle_pick_pair", "oracle_pick_all",
-                                              "oracle_pixel_pair", "oracle_pixel_all"]:
+                                              "oracle_pixel_pair", "oracle_pixel_all",
+                                              "oracle_drop_regions"]:
         print(f"{key:24s} {col(key).mean():.4f}")
 
     by_t = np.array([r["by_threshold"] for r in rows])
@@ -130,6 +146,24 @@ def main() -> None:
           f"share of routed lost IoU {lost[miss].sum() / lost.sum():.1%}")
     print(f"polarity flips (routed < 0.1, inverse > 0.4): {((routed < 0.1) & (col('inverse') > 0.4)).sum()}")
     print(f"routed IoU ignoring a {BAND_PX}px band around the true boundary: {col('no_band').mean():.4f}")
+
+    nothing = col("hit_nothing")
+    print("\n== what the lost IoU is made of ==")
+    print(f"false positives {col('fp').sum() / lost.sum():5.1%} (of which > {FAR_PX}px from the edit "
+          f"{col('fp_far').sum() / lost.sum():5.1%}), false negatives {col('fn').sum() / lost.sum():5.1%}")
+    print(f"no overlap with the edit: {nothing.sum()} images ({nothing.mean():.1%}), of which empty mask "
+          f"{(nothing & col('empty')).sum()}; share of lost IoU {lost[nothing].sum() / lost.sum():5.1%}")
+
+    picked = col("picked")
+    for name in (args.baseline, args.expert):
+        m = picked == name
+        print(f"routed to {name}: {m.sum()} images, IoU {routed[m].mean():.3f}, share of lost IoU "
+              f"{lost[m].sum() / lost.sum():5.1%}, far false positives {col('fp_far')[m].sum() / lost[m].sum():5.1%} "
+              "of their lost IoU")
+    weak = bad & (au < 0.7)
+    found, counts = np.unique(col("dataset")[weak], return_counts=True)
+    print("no-evidence images by sub-dataset:",
+          ", ".join(f"{d} {c}" for c, d in sorted(zip(counts, found), reverse=True)))
 
     print("\n== by edited area ==")
     area = col("area")

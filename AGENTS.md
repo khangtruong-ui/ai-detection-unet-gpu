@@ -70,6 +70,7 @@ Agents on this repository commonly handle:
 ### Pull Requests & Branch Hygiene
 - Work on a dedicated branch (`feat/...`, `fix/...`, `research/...`, `docs/...`) unless the user explicitly asks to push directly to `main`.
 - **Reuse existing PRs**: Before opening a new PR, always check whether the current branch already has an open PR (`gh pr list --head "$(git branch --show-current)"` or `gh pr view`). **If a PR already exists for the current branch, push to that branch and update the existing PR instead of opening a duplicate.**
+- **Draft until finished**: a PR stays draft while its work is unfinished and is marked ready when it is done. The body holds the current state; point-in-time detail goes in PR comments (`testing-and-pr-workflow`).
 - Keep PR descriptions thorough: include root cause or motivation, architecture/data changes, exact commands run, test results, metric tables (baseline vs. new), Hugging Face checkpoint repo links (when applicable), and any upstream bug reports.
 - Never commit large temporary outputs, checkpoints (`*.pt`, `*.pth`), logs, or ad-hoc root-level JSON dumps to Git (use Hugging Face Hub for checkpoints).
 
