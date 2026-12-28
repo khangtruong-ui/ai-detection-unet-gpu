@@ -4,16 +4,20 @@
 One row per image: ``image``, ``mask`` (null = authentic), ``invert`` (mask stores the fake region as black),
 ``split``, ``group`` (generator / method) and ``fake``. Runs on a Colab/Kaggle runtime, not the controller VM.
 
-    python scripts/face/prep_data.py {dolos,mmtt,openforensics} --root /content/face
+    python scripts/face/prep_data.py {dolos,mmtt,openforensics,ddl} --root /content/face
 """
 from __future__ import annotations
 
 import argparse
 import collections
+import io
 import json
 import os
 import shutil
 import subprocess
+import tarfile
+import time
+import urllib.request
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
 
@@ -204,9 +208,98 @@ OF_SPLITS = {
 }
 
 
+# --------------------------------------------------------------------------- DDL-I (OOD test only)
+
+DDL_TEST = ("https://modelscope.cn/api/v1/datasets/DDLteam/DDL_dataset/repo"
+            "?Revision=master&FilePath=phase2/track1/test.tar.gz")
+
+
+class Resumable(io.RawIOBase):
+    """An HTTP body that reconnects with a Range header where a dropped connection left off."""
+
+    def __init__(self, url: str) -> None:
+        self.url, self.pos, self.total, self.body, self.failures = url, 0, None, None, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        while True:
+            try:
+                if self.body is None:
+                    request = urllib.request.Request(self.url, headers={"Range": f"bytes={self.pos}-"})
+                    self.body = urllib.request.urlopen(request, timeout=120)
+                    if self.total is None:
+                        self.total = self.pos + int(self.body.headers["Content-Length"])
+                chunk = self.body.read(len(buffer))
+                if not chunk and self.pos < self.total:
+                    raise OSError("connection closed early")
+                buffer[:len(chunk)] = chunk
+                self.pos += len(chunk)
+                self.failures = 0
+                return len(chunk)
+            except OSError as error:
+                self.body, self.failures = None, self.failures + 1
+                print(f"retry at byte {self.pos}: {error}", flush=True)
+                if self.failures > 20:
+                    raise
+                time.sleep(15)
+
+
+def ddl(folder: str, keep_every: int = 12) -> None:
+    """Stream the official test archive once and keep every ``keep_every``-th image (by its hash name).
+
+    The DDL licence forbids redistribution: the files stay on the runtime disk and are never uploaded.
+    """
+    raw = os.path.join(folder, "raw")
+    labels_path = os.path.join(raw, "labels.txt")
+    if not os.path.exists(os.path.join(raw, ".done")):
+        stream = io.BufferedReader(Resumable(DDL_TEST), 1 << 22)
+        kept, seen = 0, 0
+        with tarfile.open(fileobj=stream, mode="r|gz") as tar:
+            for member in tar:
+                if not member.isfile():
+                    continue
+                parent, name = os.path.split(os.path.normpath(member.name))
+                if name != "labels.txt":
+                    seen += 1
+                    if seen % 50000 == 0:
+                        print(f"seen {seen} kept {kept} read {stream.raw.pos / 1e9:.1f} GB", flush=True)
+                    if int(name[:8], 16) % keep_every:
+                        continue
+                    kept += 1
+                out = os.path.join(raw, "" if name == "labels.txt" else os.path.basename(parent), name)
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                with open(out, "wb") as f:
+                    shutil.copyfileobj(tar.extractfile(member), f)
+        open(os.path.join(raw, ".done"), "w").close()
+    masks, images = {}, {}
+    for base, _, files in os.walk(raw):
+        for name in files:
+            if name.lower().endswith(IMAGE_EXT):
+                (masks if os.path.basename(base) == "masks" else images)[os.path.splitext(name)[0]] = os.path.join(base, name)
+    rows, problems = [], collections.Counter()
+    with open(labels_path) as f:
+        for line in f:
+            name, label = line.strip().rsplit(",", 1)
+            stem, fake = os.path.splitext(name)[0], label == "1"
+            if stem not in images:
+                continue
+            if fake and stem not in masks:
+                problems["fake without mask"] += 1
+                continue
+            if not fake and stem in masks:
+                problems["real with mask"] += 1
+            rows.append({"image": images[stem], "mask": masks[stem] if fake else None, "invert": False,
+                         "split": "test", "group": "ddl_i_ood", "fake": fake})
+    print("problems:", dict(problems), "image folders:",
+          collections.Counter(os.path.dirname(p) for p in images.values()), flush=True)
+    write_index(folder, rows)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("name", choices=["dolos", "mmtt", "openforensics"])
+    ap.add_argument("name", choices=["dolos", "mmtt", "openforensics", "ddl"])
     ap.add_argument("--root", default="/content/face")
     args = ap.parse_args()
     folder = os.path.join(args.root, args.name)
@@ -214,7 +307,7 @@ def main() -> None:
     if args.name == "openforensics":
         openforensics(folder, OF_SPLITS)
     else:
-        {"dolos": dolos, "mmtt": mmtt}[args.name](folder)
+        {"dolos": dolos, "mmtt": mmtt, "ddl": ddl}[args.name](folder)
     print("DONE", args.name, flush=True)
 
 
