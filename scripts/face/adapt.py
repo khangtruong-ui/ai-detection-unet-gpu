@@ -15,7 +15,7 @@ After training, the weights are also scored blended toward the warm start (``--a
     python scripts/face/adapt.py --run ldm_rel_s42 --source ldm --relative
 
 Writes ``result.json`` (scores per generator, per blend and checkpoint step), ``per_image.npz`` (test pixel counts),
-``trainable.pt`` (the few MB that training changes; score it again with ``--load``) and, with ``--save``,
+``trainable.pt`` (the few MB that training changes; score it again with ``--load``, which also takes a full checkpoint) and, with ``--save``,
 ``checkpoint.pt``.
 """
 from __future__ import annotations
@@ -230,6 +230,8 @@ def main() -> None:
     ema = [p.detach().clone() for p in params]
     if args.load:
         saved = torch.load(args.load, map_location="cpu", weights_only=True)
+        if "model_state_dict" in saved:  # a full checkpoint, e.g. one written by probe.py
+            saved = {n: saved["model_state_dict"][n] for n in names if n in saved["model_state_dict"]}
         if set(saved) != set(names):
             raise SystemExit("--load does not match the model: check the attachment flags")
         ema = [saved[n].to(p.device, p.dtype) for n, p in zip(names, params)]
