@@ -137,8 +137,8 @@ models at fixed `256×256` resolution (fixed threshold `0.5` IoU).
 | **`LaMa`** | 13.6 | 20.1 | **75.6** | 50.3 |
 | **`Pluralistic`** | 9.5 | 16.4 | 20.3 | **80.4** |
 
-*Corrected: the table was transposed (train and test swapped). Only the `LDM`-trained row could be checked against
-DeCLIP Tables 4-5; the other cells come from a figure and are unchecked.*
+*Corrected: the table was transposed (train and test swapped). All 16 cells match DeCLIP
+Figure 5.*
 
 *(With combined ViT-L/14 + RN50 features, DeCLIP's in-domain diagonal rises to `51.1` LDM / `74.0` Repaint-P2 /
 `86.5` LaMa / `83.7` Pluralistic.)*
