@@ -42,15 +42,17 @@ def main() -> None:
     ap.add_argument("--sample", type=int, default=2000, help="test images and mask areas looked at per set")
     args = ap.parse_args()
     out = {}
-    with ProcessPoolExecutor(6) as pool:
+    with ProcessPoolExecutor(3) as pool:
         for name in args.names:
             with open(os.path.join(args.root, name, "index.jsonl")) as f:
                 rows = [json.loads(line) for line in f]
             out[name] = info = {}
-            fake = [r for r in rows if r["fake"]]
+            fake = [r for r in rows if r["fake"] and r["split"] != "train"]
             areas = np.array(list(pool.map(area, random.Random(0).sample(fake, min(len(fake), args.sample)), chunksize=16)))
             info["mask_area_fraction"] = {q: round(float(np.quantile(areas, p)), 4)
                                           for q, p in (("p10", .1), ("median", .5), ("p90", .9))}
+            # what "every pixel is fake" would score on the forged images: the floor any claim has to clear
+            info["all_foreground"] = {"iou": round(float(areas.mean()), 4), "f1": round(float((2 * areas / (1 + areas)).mean()), 4)}
             train = [r for r in rows if r["split"] == "train"]
             if train:
                 reference = np.array(list(pool.map(dhash, [r["image"] for r in train], chunksize=64)), dtype=np.uint64)

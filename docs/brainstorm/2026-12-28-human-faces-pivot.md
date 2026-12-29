@@ -1,5 +1,8 @@
 # Human-Face Manipulation Localization Pivot: Datasets, Protocols, Metrics, and Directions (2026-12-28)
 
+> **Checked and probed on 2026-12-29:** see [which face protocols we can beat](../face_protocol_headroom.md). It
+> corrects several numbers below (marked *corrected*) and replaces the ranked directions' first step.
+
 Proposals only. Nothing in this note was trained, evaluated, or run on a GPU; `sid_unet/` and `configs/` are untouched.
 Source evidence combines: (a) Tables III, IV, and VI of the GIMD/MIL survey draft (2026), (b) published primary
 papers and repositories retrieved via web search on `2026-12-28`, and (c) existing repository assets
@@ -129,10 +132,13 @@ models at fixed `256×256` resolution (fixed threshold `0.5` IoU).
 
 | Train \ Test | `LDM` | `Repaint-P2` | `LaMa` | `Pluralistic` |
 |---|---:|---:|---:|---:|
-| **`LDM`** | **49.1** | 29.7 | 13.6 | 9.5 |
-| **`Repaint-P2`** | 43.7 | **66.4** | 20.1 | 16.4 |
-| **`LaMa`** | 42.6 | 30.7 | **75.6** | 20.3 |
-| **`Pluralistic`** | 55.5 | 59.1 | 50.3 | **80.4** |
+| **`LDM`** | **49.1** | 43.7 | 42.6 | 55.5 |
+| **`Repaint-P2`** | 29.7 | **66.4** | 30.7 | 59.1 |
+| **`LaMa`** | 13.6 | 20.1 | **75.6** | 50.3 |
+| **`Pluralistic`** | 9.5 | 16.4 | 20.3 | **80.4** |
+
+*Corrected: the table was transposed (train and test swapped). Only the `LDM`-trained row could be checked against
+DeCLIP Tables 4-5; the other cells come from a figure and are unchecked.*
 
 *(With combined ViT-L/14 + RN50 features, DeCLIP's in-domain diagonal rises to `51.1` LDM / `74.0` Repaint-P2 /
 `86.5` LaMa / `83.7` Pluralistic.)*
@@ -296,7 +302,7 @@ marked `NR`). **Do not pull the 100–500 GB corpora whole onto Colab/Kaggle.**
 | **`OpenForensics`** (ICCV 2021) | **115,325 imgs** *(334,136 faces)* | Train **44,122** (85,392 R / 65,972 F faces)<br>Val **7,308** (4,786 / 10,566)<br>Test-Dev **18,895** (21,071 / 28,670)<br>Test-Chal **45,000** (49,218 / 68,452) | 160,476 real / 173,660 forged faces (**52.0% forged faces**; 70,325 fake imgs) | **100% localized multi-face** in authentic Open Images scenes | Small-to-medium multi-face regions in cluttered scenes *(often **<2%–15%**; exact mean % `NR`)* | **~56.4 GB** compressed (Zenodo) → *Sample **15k–25k train slice** + **1k+1k eval** into HF Parquet* |
 | **`FaceForensics++`** (ICCV 2019) | **1,000 real + 4,000 fake videos** | Official video split **720 / 140 / 140** *(2,880 fake + 720 real train vids; compact C23 frame splits e.g. ~5,548 / 1,188 / 1,190 imgs)* | 20% real / **80% fake** videos *(often sampled 1:1 per frame)* | **100% localized** swaps & reenactments (4 methods) | **~5%–15%** of full frame *(~40–60% after standard face crop)* | **~2 GB** (C40), **~10 GB** (C23), ~38.5 GB orig. YT, **500 GB–2 TB** raw → *Compact fallback Slice 3 (~10k C23 frames) + classic anchor* |
 | **`ForgeryNet`** (CVPR 2021) | **2,896,062 imgs** + 221,247 videos | **7 : 1 : 2** (Train / Val / Test) | ~1.44M real / ~1.46M fake (**~50% fake**) | Mix of full synthesis + partial attribute/swap (15 methods; masked count `NR`) | Variable (full face to local attribute) | **~496.2 GB** combined → *Skip full dump (GDrive quota limits); **reuse official `OmniFD` ForgeryNet pretrained weights instead*** |
-| **`MMTT`** (ACL 2026) | **152,217 samples** | ~**80 / 10 / 10** split | ~23,914 real / **128,303 fake** (**84.3% fake**) | **Localized** face swap, editing, inpainting (`E4S`, `MAT`, `SDXL`) + text reports | Variable 512×512 facial masks *(exact mean % `NR`)* | Reported **< 5 GB** core archive *(verify)* → *Optional XAI extension (Portfolio C)* |
+| **`MMTT`** (ACL 2026) | **152,217 samples** | ~**80 / 10 / 10** split | *Corrected:* **no authentic images** (paper appendix); 152,217 manipulated | **Localized** face swap, editing, inpainting (`E4S`, `MAT`, `SDXL`) + text reports | Variable 512×512 facial masks *(exact mean % `NR`)* | *Corrected:* about **46 GB** (`LianJC/MMTT-Dataset`) → *Optional XAI extension (Portfolio C)* |
 | **`GenFace`** (TIFS 2024) | **~615,000 imgs** *(10k+ fine-grained survey subset)* | Demographically balanced & cross-gen splits | ~100k real / ~515k fake (**~83.7% fake**) | Mix of full-face synth, attribute editing, and face swaps *(partial count `NR`)* | Variable 256–1024 px | **~100+ GB** at full res → *Upstream reference only; skip full pull* |
 | **`FMLD`** (TIFS 2022) | 40k partial + 40k full synth + real | — | — | **40k partial** (`StarGAN`/`AttGAN` hair & glasses) + 40k full synth (excl. from MIL) | Local hair/glasses attribute regions | Upstream SharePoint currently **HTTP 404** → *Skip* |
 | **`FFHQ-FM`** (2022) | **1,411 fake imgs** | Compact eval / pilot set | — | **100% partial** GAN attribute edits (6 settings) on uncropped FFHQ | Localized face attributes in uncropped scenes | **< 1 GB** → *Compact eval/pilot only* |
