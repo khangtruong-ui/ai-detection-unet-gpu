@@ -16,7 +16,7 @@ After training, the weights are also scored blended toward the warm start (``--a
 
 Writes ``result.json`` (scores per generator, per blend and checkpoint step), ``per_image.npz`` (test pixel counts),
 ``trainable.pt`` (the few MB that training changes; score it again with ``--load``, which also takes a full checkpoint) and, with ``--save``,
-``checkpoint.pt``.
+``checkpoint.pt`` (blended at the last ``--alphas`` value).
 """
 from __future__ import annotations
 
@@ -187,7 +187,7 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--lora-lr", type=float, default=1e-4)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--save", action="store_true", help="also write a full checkpoint.pt")
+    ap.add_argument("--save", action="store_true", help="also write a full checkpoint.pt, blended at the last --alphas value")
     ap.add_argument("--splits", nargs="+", default=["valid", "test"], choices=["valid", "test"])
     ap.add_argument("--load", default=None, help="score a saved trainable.pt instead of training")
     args = ap.parse_args()
@@ -294,7 +294,7 @@ def main() -> None:
             evaluate(split, f"step{args.steps}_a{alpha:g}")
     np.savez_compressed(os.path.join(folder, "per_image.npz"), **arrays)
     if args.save:
-        blend(params, anchor, ema, names, 1.0)
+        blend(params, anchor, ema, names, args.alphas[-1])
         state = {k: v.cpu() for k, v in getattr(model, "slim_state_dict", model.state_dict)().items()}
         torch.save({"config": config, "model_state_dict": state,
                     "attachments": {"relative": args.relative}}, os.path.join(folder, "checkpoint.pt"))
