@@ -104,3 +104,17 @@ colab stop -s sid                            # ALWAYS
 - `colab ssh` without `~/.ssh/id_*`: make a throwaway key (`ssh-keygen -t ed25519 -N '' -f <scratch>/vmkey`) and pass
   `-i`. It works while the kernel is busy, so it can stop a job inside a blocking runner.
 - `hf download` needs one `--include` per pattern; further bare values are read as file names and the include is dropped.
+
+## Field notes (face-protocol session, 28-29 Dec 2026)
+- A second T4 session was refused while one was active (`Allocation refused (precondition failed)`): plan one runtime.
+  It stayed up for 13 hours with a job queue running.
+- Queue pattern that worked: one blocking `colab exec --timeout 0` running a small runner that does `git pull`, picks
+  the lowest-named `*.sh` in `/content/jobs` without a `.done`/`.fail` marker and repeats. Add, rename or re-arm jobs
+  from outside; a `STOP` file ends it.
+- A job that waits for a prep step by reading its log must not see the **previous** run's `Traceback`: truncate the log
+  before restarting the prep, or the waiting jobs fail within seconds.
+- Parallel setup scripts collide on the apt lock: pass `-o DPkg::Lock::Timeout=900`.
+- Zenodo gave about 3 MB/s per connection (fetch parts in parallel) and an interrupted `aria2c` left a truncated zip:
+  check each size against the record's API before unzipping.
+- A large `.tar.gz` can be sampled without storing it: stream it with `tarfile` mode `r|gz` and keep every n-th member.
+- T4 throughput, ViT-L + LoRA fine-tune: 9.5 img/s at 384 px (batch 16), 4.9 img/s at 512 px (batch 12).
