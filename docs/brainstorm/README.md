@@ -4,6 +4,7 @@ Procedure: `.agents/skills/research-brainstorm/SKILL.md`. Each dated note here i
 
 | Note | Trigger |
 |---|---|
+| [2026-12-28, human-face MIL pivot](2026-12-28-human-faces-pivot.md) | Shifting project focus to human-face manipulation localization: datasets, standard protocols, published metrics, and directions. Probed: [which protocols we can beat](../face_protocol_headroom.md) |
 | [2026-12-24, after the plateau](2026-12-24-after-the-plateau.md) | `dino_hook` did not beat the specialist |
 
 ## Ledger: paths already tried
