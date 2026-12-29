@@ -8,13 +8,15 @@ Trains on one generator exactly as ``probe.py`` does (same warm start, data, sch
 ``--dsu P``       Uncertainty-modelled feature statistics (Li et al., ICLR 2022) on the first half of the blocks.
 ``--selfblend P`` with probability P a training item is a real face with one region locally degraded and pasted
                   back; the region is the target. Uses no generator.
+``--reals P``     control for ``--selfblend``: the real face as it is, with an empty target.
 
 After training, the weights are also scored blended toward the warm start (``--alphas``; 1 = the trained model)::
 
     python scripts/face/adapt.py --run ldm_rel_s42 --source ldm --relative
 
-Writes ``result.json`` (valid and test per generator, per blend and checkpoint step), ``per_image.npz`` (test pixel
-counts) and, with ``--save``, ``checkpoint.pt``.
+Writes ``result.json`` (scores per generator, per blend and checkpoint step), ``per_image.npz`` (test pixel counts),
+``trainable.pt`` (the few MB that training changes; score it again with ``--load``) and, with ``--save``,
+``checkpoint.pt``.
 """
 from __future__ import annotations
 
@@ -140,15 +142,16 @@ def pseudo_fake(image: Image.Image, rng: random.Random):
 
 
 class TrainMixed(probe.Train):
-    def __init__(self, pools, size, length, seed, reals, share):
+    def __init__(self, pools, size, length, seed, reals, share, degrade_region=True):
         super().__init__(pools, size, length, seed)
-        self.reals, self.share = reals, share
+        self.reals, self.share, self.degrade_region = reals, share, degrade_region
 
     def __getitem__(self, i):
         rng = random.Random(self.seed * 7_000_003 + i)
         if self.reals and rng.random() < self.share:
             image = Image.open(self.reals[rng.randrange(len(self.reals))]["image"]).convert("RGB")
-            return to_tensors(*augment(*pseudo_fake(image, rng), self.size, rng))
+            pair = pseudo_fake(image, rng) if self.degrade_region else (image, Image.new("L", image.size, 0))
+            return to_tensors(*augment(*pair, self.size, rng))
         return super().__getitem__(i)
 
 
@@ -170,6 +173,7 @@ def main() -> None:
     ap.add_argument("--relative", action="store_true")
     ap.add_argument("--dsu", type=float, default=0.0)
     ap.add_argument("--selfblend", type=float, default=0.0)
+    ap.add_argument("--reals", type=float, default=0.0)
     ap.add_argument("--steps", type=int, default=900)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--eval-batch", type=int, default=32)
@@ -183,7 +187,9 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--lora-lr", type=float, default=1e-4)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--save", action="store_true")
+    ap.add_argument("--save", action="store_true", help="also write a full checkpoint.pt")
+    ap.add_argument("--splits", nargs="+", default=["valid", "test"], choices=["valid", "test"])
+    ap.add_argument("--load", default=None, help="score a saved trainable.pt instead of training")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -198,7 +204,7 @@ def main() -> None:
     model.cuda()
 
     pool = probe.load_rows(args.root, f"dolos:train:celebahq/{args.source}")
-    reals = probe.load_rows(args.root, "dolos:train:celebahq/real") if args.selfblend else []
+    reals = probe.load_rows(args.root, "dolos:train:celebahq/real") if args.selfblend or args.reals else []
     splits = {}
     for split in ("valid", "test"):
         for gen in GENERATORS:
@@ -216,13 +222,20 @@ def main() -> None:
     print(f"trainable: lora {sum(p.numel() for p in lora) / 1e6:.2f}M head {sum(p.numel() for p in head) / 1e6:.2f}M", flush=True)
     opt = torch.optim.AdamW([{"params": lora, "lr": args.lora_lr}, {"params": head, "lr": args.lr}],
                             weight_decay=0.05, fused=True)
-    warm = min(200, args.steps // 10)
+    warm = max(1, min(200, args.steps // 10))
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: (s + 1) / warm if s < warm else
                                               0.02 + 0.49 * (1 + math.cos(math.pi * (s - warm) / max(1, args.steps - warm))))
     dtype = probe.amp_dtype()
     scaler = torch.amp.GradScaler("cuda", enabled=dtype == torch.float16, init_scale=2.0 ** 12)
     ema = [p.detach().clone() for p in params]
-    loader = DataLoader(TrainMixed([pool], args.size, args.steps * args.batch, args.seed, reals, args.selfblend),
+    if args.load:
+        saved = torch.load(args.load, map_location="cpu", weights_only=True)
+        if set(saved) != set(names):
+            raise SystemExit("--load does not match the model: check the attachment flags")
+        ema = [saved[n].to(p.device, p.dtype) for n, p in zip(names, params)]
+        args.steps = 0
+    loader = [] if args.load else DataLoader(TrainMixed([pool], args.size, args.steps * args.batch, args.seed, reals, args.selfblend or args.reals,
+                                                   degrade_region=bool(args.selfblend)),
                         batch_size=args.batch, num_workers=args.workers, pin_memory=True, prefetch_factor=4)
     result = {"args": vars(args), "gpu": torch.cuda.get_device_name(), "valid": {}, "test": {}}
     arrays = {}
@@ -270,11 +283,13 @@ def main() -> None:
             model.train()
             model.input_size = None
     result["train_minutes"] = (time.time() - start) / 60
+    if not args.load:
+        torch.save({n: e.cpu() for n, e in zip(names, ema)}, os.path.join(folder, "trainable.pt"))
 
     for alpha in args.alphas:
         blend(params, anchor, ema, names, alpha)
-        evaluate("valid", f"step{args.steps}_a{alpha:g}")
-        evaluate("test", f"step{args.steps}_a{alpha:g}")
+        for split in args.splits:
+            evaluate(split, f"step{args.steps}_a{alpha:g}")
     np.savez_compressed(os.path.join(folder, "per_image.npz"), **arrays)
     if args.save:
         blend(params, anchor, ema, names, 1.0)
