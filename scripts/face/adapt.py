@@ -206,12 +206,8 @@ def pixel_auroc(score: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
 
 
 @torch.inference_mode()
-def calibrated(model, rows: list, size: int, gt_size: int, batch: int, workers: int, area: float) -> dict:
-    """Threshold-free ranking (``auc``) and IoU under cuts that need no target labels, next to the fixed 0.5.
-
-    ``otsu``: Otsu's cut on each picture's logits. ``mid``: halfway between the picture's median and 99th percentile
-    logit. ``area_image``: each picture marks the training generator's mean forged share. ``area_set``: one cut for
-    the whole unlabeled set such that the mean marked share equals it. ``best``: ceiling, uses the truth."""
+def predict_logits(model, rows: list, size: int, gt_size: int, batch: int, workers: int):
+    """Logits [n, gt_size^2] (half, CPU) and truth."""
     model.eval()
     model.input_size = size
     logits, truth = [], []
@@ -221,14 +217,27 @@ def calibrated(model, rows: list, size: int, gt_size: int, batch: int, workers: 
         out = F.interpolate(out.float(), size=(gt_size, gt_size), mode="bilinear", align_corners=False)
         logits.append(out.flatten(1).half().cpu())
         truth.append(y.flatten(1))
-    logits, truth = torch.cat(logits), torch.cat(truth)
+    return torch.cat(logits), torch.cat(truth)
+
+
+def calibrated(model, rows: list, size: int, gt_size: int, batch: int, workers: int, area: float) -> dict:
+    return score_logits(*predict_logits(model, rows, size, gt_size, batch, workers), area, batch)
+
+
+@torch.inference_mode()
+def score_logits(logits: torch.Tensor, truth: torch.Tensor, area: float, batch: int = 32) -> dict:
+    """Threshold-free ranking (``auc``) and IoU under cuts that need no target labels, next to the fixed 0.5.
+
+    ``otsu``: Otsu's cut on each picture's logits. ``mid``: halfway between the picture's median and 99th percentile
+    logit. ``area_image``: each picture marks the training generator's mean forged share. ``area_set``: one cut for
+    the whole unlabeled set such that the mean marked share equals it. ``best``: ceiling, uses the truth."""
 
     def iou(pred, gt):
         union = (pred | gt).sum(1)
         return torch.where(union > 0, (pred & gt).sum(1) / union.clamp(min=1), torch.ones(len(pred), device=pred.device))
 
     values = {k: [] for k in ("auc", "fixed", "otsu", "mid", "area_image", "best")}
-    keep = max(1, int(round(area * gt_size * gt_size)))
+    keep = max(1, int(round(area * logits.shape[1])))
     for i in range(0, len(logits), batch):
         z, y = logits[i:i + batch].cuda().float(), truth[i:i + batch].cuda()
         values["auc"].append(pixel_auroc(z, y))
