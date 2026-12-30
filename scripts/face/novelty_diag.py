@@ -8,6 +8,8 @@
              fitted on its confident predictions over the whole unlabeled target set (and, as the boring
              baseline, per image). ``oracle`` fits it on true labels of half the set: what is linearly there.
 ``normal``   kill test, generator-free: per-position Mahalanobis distance from authentic aligned faces.
+``swap``     kill test, inference only: placebo-controlled transplant of test cells into authentic donor faces.
+``selfcal``  kill test, inference only: the cut chosen on degraded regions of the same picture.
 ``context``  kill test, generator-free: how well each token of the frozen backbone is predicted from a picture
              in which that token's block is blanked. Forgeries too predictable or too surprising?
 
@@ -452,25 +454,109 @@ def stage_context(args) -> None:
     torch.save(predictor.state_dict(), os.path.join(args.out, "predictor.pt"))
 
 
+# --------------------------------------------------------------------------- test-time interventions
+
+def cell_patterns(cells: int = 8) -> torch.Tensor:
+    """Four masks [4, 1, SIZE, SIZE] of non-adjacent square cells that together cover the picture once."""
+    side = SIZE // cells
+    out = torch.zeros(4, 1, SIZE, SIZE, dtype=torch.bool)
+    for y in range(cells):
+        for x in range(cells):
+            out[(y % 2) * 2 + x % 2, 0, y * side:(y + 1) * side, x * side:(x + 1) * side] = True
+    return out
+
+
+def stage_swap(bank: Bank, args) -> None:
+    """Placebo-controlled transplant: cells of the test picture are pasted into an authentic donor face and the
+    model is read inside them; the same cells of another authentic face give the placebo (paste seam, position).
+    Evidence = test - placebo, so only what travels with the pixels counts."""
+    patterns = cell_patterns().cuda()
+    keep = F.interpolate(patterns.float(), (GT, GT), mode="nearest")[:, 0].bool()
+    reals = real_rows(args, "valid", 10 ** 9)
+    result = {}
+    for name in [n for n in bank.runs if n.endswith(f"_s{args.seed}")]:
+        source = name.split("_")[0]
+        bank.use(name)
+        for gen in GENERATORS:
+            rows = valid_rows(args.root, gen, args.images)
+            rng = random.Random(3)
+            scores = {k: Scores() for k in ("model", "transplant", "evidence", "evidence_blend")}
+            for i in range(0, len(rows), 8):
+                x, y = load_batch(rows[i:i + 8])
+                donor = load_batch(rng.sample(reals, len(x)))[0]
+                control = load_batch(rng.sample(reals, len(x)))[0]
+                test, placebo = torch.zeros_like(y, dtype=torch.float), torch.zeros_like(y, dtype=torch.float)
+                for pattern, inside in zip(patterns, keep):
+                    test[:, inside] = bank.prob(torch.where(pattern, x, donor))[:, inside]
+                    placebo[:, inside] = bank.prob(torch.where(pattern, control, donor))[:, inside]
+                prob = bank.prob(x)
+                evidence = (test - placebo).clamp(min=0)
+                for key, value in (("model", prob), ("transplant", test), ("evidence", evidence),
+                                   ("evidence_blend", 0.5 * prob + 0.5 * evidence)):
+                    scores[key].add(value, y)
+            result[f"{name}|{gen}"] = {k: v.summary() for k, v in scores.items()}
+            print("swap", name, gen, {k: (round(v["iou"], 3), round(v["auc"], 3)) for k, v in result[f"{name}|{gen}"].items()},
+                  flush=True)
+            save(args.out, "swap", result)
+
+
+def stage_selfcal(bank: Bank, args) -> None:
+    """Each test picture carries its own calibration set: regions of it are degraded (answer known), and the cut
+    that best recovers them is applied to the untouched picture."""
+    import adapt  # pseudo-fake synthesis of the adaptation study
+
+    result = {}
+    for name in [n for n in bank.runs if n.endswith(f"_s{args.seed}")]:
+        source = name.split("_")[0]
+        bank.use(name)
+        for gen in GENERATORS:
+            rows = valid_rows(args.root, gen, args.images)
+            rng = random.Random(5)
+            iou = {k: [] for k in ("fixed", "selfcal", "halfway", "best")}
+            chosen = []
+            for row in rows:
+                image = Image.open(row["image"]).convert("RGB")
+                forged = [adapt.pseudo_fake(image, rng) for _ in range(args.forgeries)]
+                x, y = load_batch([row])
+                xs = torch.stack([to_tensors(a.resize((SIZE, SIZE), Image.BILINEAR), m.resize((8, 8)))[0] for a, m in forged]).cuda()
+                ys = torch.stack([torch.from_numpy(np.array(m.resize((GT, GT), Image.BILINEAR)) >= 128) for _, m in forged]).cuda()
+                probs = bank.prob(torch.cat([x, xs]))
+                own = torch.stack([iou_at(probs[1:], ys, c) for c in CUTS], 1).mean(0)
+                cut = CUTS[int(own.argmax())] if own.max() > 0.1 else 0.5
+                chosen.append(cut)
+                every = [float(iou_at(probs[:1], y, c)) for c in CUTS]
+                iou["fixed"].append(every[CUTS.index(0.5)])
+                iou["selfcal"].append(every[CUTS.index(cut)])
+                middle = min(CUTS, key=lambda c: abs(c - (cut + 0.5) / 2))
+                iou["halfway"].append(every[CUTS.index(middle)])
+                iou["best"].append(max(every))
+            cell = {k: float(np.mean(v)) for k, v in iou.items()}
+            cell["mean_cut"] = float(np.mean(chosen))
+            result[f"{name}|{gen}"] = cell
+            print("selfcal", name, gen, {k: round(v, 3) for k, v in cell.items()}, flush=True)
+            save(args.out, "selfcal", result)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default="/tmp/face")
     ap.add_argument("--runs", default="/tmp/out")
     ap.add_argument("--out", default="/tmp/diag")
-    ap.add_argument("--stages", nargs="+", default=["pairs", "maps", "mine", "normal", "context"])
+    ap.add_argument("--stages", nargs="+", default=["pairs", "maps", "mine", "swap", "selfcal", "normal", "context"])
     ap.add_argument("--images", type=int, default=300)
     ap.add_argument("--reals", type=int, default=3000)
     ap.add_argument("--context-steps", type=int, default=900)
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--forgeries", type=int, default=6)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     bank = None
     for stage in args.stages:
         start = time.time()
-        if stage in ("maps", "mine"):
+        if stage in ("maps", "mine", "swap", "selfcal"):
             bank = bank or Bank(args.runs)
-            {"maps": stage_maps, "mine": stage_mine}[stage](bank, args)
+            {"maps": stage_maps, "mine": stage_mine, "swap": stage_swap, "selfcal": stage_selfcal}[stage](bank, args)
         else:
             {"pairs": stage_pairs, "normal": stage_normal, "context": stage_context}[stage](args)
         print(f"STAGE_DONE {stage} {(time.time() - start) / 60:.1f} min", flush=True)
