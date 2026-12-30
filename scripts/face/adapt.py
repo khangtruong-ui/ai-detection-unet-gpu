@@ -9,6 +9,7 @@ Trains on one generator exactly as ``probe.py`` does (same warm start, data, sch
 ``--selfblend P`` with probability P a training item is a real face with one region locally degraded and pasted
                   back; the region is the target. Uses no generator.
 ``--erase P``     per image with probability P, remove the running fake-minus-authentic token direction.
+``--dilute P``    per image with probability P, mix forged tokens with authentic ones of the same picture (label kept).
 ``--reals P``     control for ``--selfblend``: the real face as it is, with an empty target.
 
 After training, the weights are also scored blended toward the warm start (``--alphas``; 1 = the trained model)::
@@ -147,6 +148,78 @@ def attach_channel_drop(model: nn.Module, p: float) -> None:
             lambda module, args: (F.dropout2d(args[0].float(), p).to(args[0].dtype),) if module.training else None)
 
 
+class Diluter:
+    """Evidence dilution: with probability ``p`` per image, every forged token is mixed with a random authentic token
+    of the same picture (share ``1 - lambda``, lambda uniform in [``low``, 1]) and keeps the label "forged", so weak
+    evidence must still be called. The same positions and lambda are used in all tapped layers. Training only."""
+
+    def __init__(self, model: nn.Module, p: float, low: float) -> None:
+        self.p, self.low, self.mask, self.plan = p, low, None, None
+        for lateral in model.laterals:
+            lateral.register_forward_pre_hook(self.hook)
+
+    def new_batch(self, mask: torch.Tensor) -> None:
+        self.mask, self.plan = mask, None
+
+    def hook(self, module, args):
+        if not module.training or self.mask is None:
+            return None
+        x = args[0].float()
+        b, c, h, w = x.shape
+        forged = F.adaptive_avg_pool2d(self.mask, (h, w)).flatten(1) > 0.5
+        if self.plan is None:
+            authentic = (F.adaptive_avg_pool2d(self.mask, (h, w)).flatten(1) == 0).float()
+            enough = authentic.sum(1) >= 1
+            authentic[~enough] = 1
+            donor = torch.multinomial(authentic, h * w, replacement=True)
+            lam = self.low + (1 - self.low) * torch.rand(b, device=x.device)
+            lam = torch.where((torch.rand(b, device=x.device) < self.p) & enough, lam, torch.ones_like(lam))
+            self.plan = donor, lam
+        donor, lam = self.plan
+        flat = x.flatten(2)
+        other = flat.gather(2, donor[:, None].expand(b, c, h * w))
+        mixed = lam[:, None, None] * flat + (1 - lam[:, None, None]) * other
+        return (torch.where(forged[:, None], mixed, flat).view(b, c, h, w).to(args[0].dtype),)
+
+
+@torch.inference_mode()
+def calibrated(model, rows: list, size: int, gt_size: int, batch: int, workers: int, area: float) -> dict:
+    """IoU under cuts that need no target labels, next to the fixed cut and the best cut per picture.
+
+    ``area_image``: each picture marks the training generator's mean forged share. ``area_set``: one cut for the whole
+    unlabeled set such that the mean marked share equals it. ``best``: ceiling, uses the truth."""
+    model.eval()
+    model.input_size = size
+    probs, truth = [], []
+    for x, y, _ in DataLoader(probe.Test(rows, size, gt_size), batch_size=batch, num_workers=workers):
+        with torch.autocast("cuda", dtype=probe.amp_dtype()):
+            logits = model(x.cuda(non_blocking=True))
+        prob = F.interpolate(torch.sigmoid(logits.float()), (gt_size, gt_size), mode="bilinear", align_corners=False)
+        probs.append(prob.flatten(1).half().cpu())
+        truth.append(y.flatten(1))
+    probs, truth = torch.cat(probs).float(), torch.cat(truth)
+
+    def iou(pred, gt):
+        union = (pred | gt).sum(1)
+        return torch.where(union > 0, (pred & gt).sum(1) / union.clamp(min=1), torch.ones(len(pred), device=pred.device))
+
+    values = {"fixed": [], "area_image": [], "best": []}
+    keep = max(1, int(round(area * gt_size * gt_size)))
+    for i in range(0, len(probs), batch):
+        p, y = probs[i:i + batch].cuda(), truth[i:i + batch].cuda()
+        values["fixed"].append(iou(p > 0.5, y))
+        values["area_image"].append(iou(p >= p.topk(keep, dim=1).values[:, -1:], y))
+        cuts = (0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
+        values["best"].append(torch.stack([iou(p > t, y) for t in cuts], 1).amax(1))
+    out = {k: float(torch.cat(v).mean()) for k, v in values.items()}
+    sample = probs.flatten()[:: max(1, probs.numel() // 4_000_000)]
+    cut = float(torch.quantile(sample, 1 - area))
+    out["area_set"] = float(torch.cat([iou(probs[i:i + batch].cuda() > cut, truth[i:i + batch].cuda())
+                                       for i in range(0, len(probs), batch)]).mean())
+    out["set_cut"] = cut
+    return out
+
+
 # --------------------------------------------------------------------------- pseudo-fakes
 
 def random_region(size: tuple, rng: random.Random) -> Image.Image:
@@ -234,6 +307,10 @@ def main() -> None:
     ap.add_argument("--erase", type=float, default=0.0, help="dominant-cue erasure probability")
     ap.add_argument("--erase-k", type=int, default=0, help="erase the top K difference directions, not the mean one")
     ap.add_argument("--channel-drop", type=float, default=0.0, help="control: drop token channels at this rate")
+    ap.add_argument("--dilute", type=float, default=0.0, help="evidence dilution probability")
+    ap.add_argument("--dilute-low", type=float, default=0.3, help="smallest share of a forged token kept")
+    ap.add_argument("--pos-weight", type=float, default=1.5)
+    ap.add_argument("--calib", action="store_true", help="also score label-free cuts on the final model")
     ap.add_argument("--erase-random", action="store_true", help="control: erase a fixed random direction")
     ap.add_argument("--selfblend", type=float, default=0.0)
     ap.add_argument("--reals", type=float, default=0.0)
@@ -267,6 +344,7 @@ def main() -> None:
     eraser = Eraser(model, args.erase, args.erase_random, args.erase_k) if args.erase else None
     if args.channel_drop:
         attach_channel_drop(model, args.channel_drop)
+    diluter = Diluter(model, args.dilute, args.dilute_low) if args.dilute else None
     model.cuda()
 
     pool = probe.load_rows(args.root, f"dolos:train:celebahq/{args.source}")
@@ -327,9 +405,11 @@ def main() -> None:
     for step, (x, y) in enumerate(loader, 1):
         if eraser:
             eraser.mask = y.cuda(non_blocking=True)
+        if diluter:
+            diluter.new_batch(y.cuda(non_blocking=True))
         with torch.autocast("cuda", dtype=dtype):
             logits = model(x.cuda(non_blocking=True))
-        loss = loss_fn(logits, y.cuda(non_blocking=True), pos_weight=1.5)
+        loss = loss_fn(logits, y.cuda(non_blocking=True), pos_weight=args.pos_weight)
         opt.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
@@ -361,6 +441,17 @@ def main() -> None:
         for split in args.splits:
             evaluate(split, f"step{args.steps}_a{alpha:g}")
     np.savez_compressed(os.path.join(folder, "per_image.npz"), **arrays)
+    if args.calib:
+        sample = random.Random(5).sample(pool, min(600, len(pool)))
+        area = float(np.mean([np.asarray(probe.open_pair(r)[1].resize((args.gt_size,) * 2)).mean() / 255 for r in sample]))
+        result["calib"] = {"source_area": area}
+        for split in args.splits:
+            result["calib"][split] = {gen: calibrated(model, splits[split, gen], args.size, args.gt_size, args.eval_batch,
+                                                      args.workers, area) for gen in GENERATORS}
+            for gen, cell in result["calib"][split].items():
+                print(f"CALIB {args.run} {split} {gen} " + " ".join(f"{k}={v:.4f}" for k, v in cell.items()), flush=True)
+        with open(os.path.join(folder, "result.json"), "w") as f:
+            json.dump(result, f, indent=1)
     if args.save:
         blend(params, anchor, ema, names, args.alphas[-1])
         state = {k: v.cpu() for k, v in getattr(model, "slim_state_dict", model.state_dict)().items()}
