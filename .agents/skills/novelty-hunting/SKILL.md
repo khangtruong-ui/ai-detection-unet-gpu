@@ -85,3 +85,11 @@ result; a renamed known method is not.
   without training (TRAIL, arXiv 2608.18968), MAE reconstruction error as realness prior (IFA-Net),
   VAE-background artifacts and exchanging the background back (INP-X, arXiv 2602.00192). These four ideas
   are **not** new on their own.
+* Dolos cross-generator, one seed, 2026-12-30 (inference tests on valid; conditions matter):
+  - Cells that fail are often **not** missing evidence: a linear probe with true target labels on the source model's
+    own tokens beat the model by up to 2x. Run this oracle probe first; it separates "no signal" from "wrong readout".
+  - Dead: cutting each picture at the threshold that recovers degraded regions pasted on it; pasting test cells into
+    authentic faces with a placebo; combining sequential linear directions, weighted by how well they separate
+    pseudo-fakes; self-training a linear probe on the target set (no better than per-image prototypes).
+* A kill test must include the unchanged starting model and its ensemble with the trained one: on some unseen
+  generators they beat the adapted model.
