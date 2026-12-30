@@ -70,6 +70,9 @@ Never put project, repository or personal names into a query.
   plain ensemble, the unprocessed pictures added as extra data, a shorter schedule). Run it. If it matches
   the idea within the paired CI, the new part is not doing the work.
 * **Name the ablation** that removes only the new part.
+* **For any IoU or F1 gain, also report a threshold-free score (pixel AUROC) and both models under the same
+  label-free cut**, before running variants. A method that only shifts confidence looks like better generalization at
+  a fixed 0.5 cut. In 2026-12 this removed most of a merged result (`docs/dolos_novelty.md`) and of a new idea.
 * Fix the drop threshold before the run. Select on valid, report on test, three seeds for the headline.
 * A method that needs something the baseline does not get (unlabeled target pictures, a second model, more
   data, more compute at test) changes the protocol: say so, and give the baseline the same where possible.
@@ -93,3 +96,6 @@ result; a renamed known method is not.
     pseudo-fakes; self-training a linear probe on the target set (no better than per-image prototypes).
 * A kill test must include the unchanged starting model and its ensemble with the trained one: on some unseen
   generators they beat the adapted model.
+  - Dominant-cue erasure (removing the forged-minus-authentic token direction in training) and evidence dilution did
+    not survive that control.
+  - Scripts: `scripts/face/score_runs.py` (every run and model pair under several cuts), `novelty_report.py`.

@@ -4,6 +4,9 @@ Follow-up to [the face-protocol report](face_protocol_headroom.md). Target: the 
 `dino_lora` probe already leads the published methods, above all the **mean IoU over the 12 unseen-generator cells**
 (42.6 against DeCLIP's 34.7). The bar to beat is now that probe itself.
 
+> **Correction (2026-12-30, [dolos_novelty.md](dolos_novelty.md)):** more than half of the gain below is threshold
+> placement. Under a label-free cut applied to both models it shrinks, and pixel AUROC does not change.
+
 ## Result
 
 **Yes, on unseen generators: mean IoU 43.2 → 47.3 (+4.1, 95 % over test images [+3.8, +4.5]), three seeds
