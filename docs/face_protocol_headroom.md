@@ -27,6 +27,10 @@ to show a method is **Dolos cross-generator**: it is controlled, cheap (26 minut
 Unchanged, it already scores 60.6 IoU on DDL (above the paper baselines) but 28.2 on OpenForensics, 47.2 on MMTT and
 19 to 55 on Dolos.
 
+**Follow-up (29 Dec):** on Dolos cross-generator, `dino_lora` with generator-free pseudo-fakes and a blend toward the
+warm start raises the unseen-generator mean from 43.2 to 47.3 over three seeds, at a same-generator cost. See
+[dolos_adaptation.md](dolos_adaptation.md).
+
 ## How it was measured
 
 * **Model:** `dino_lora` (frozen DINOv3 ViT-L/16, LoRA r=16, convolutional decoder), warm-started from the

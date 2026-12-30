@@ -1,0 +1,305 @@
+#!/usr/bin/env python
+"""Dolos cross-generator: ``dino_lora`` fine-tuning with optional attachments, scored on all four generators.
+
+Trains on one generator exactly as ``probe.py`` does (same warm start, data, schedule, EMA), plus any of:
+
+``--relative``    zero-initialised side path into the decoder: every pyramid feature minus its image mean, and its
+                  cosine to that mean ("how unlike the rest of this picture is this patch").
+``--dsu P``       Uncertainty-modelled feature statistics (Li et al., ICLR 2022) on the first half of the blocks.
+``--selfblend P`` with probability P a training item is a real face with one region locally degraded and pasted
+                  back; the region is the target. Uses no generator.
+``--reals P``     control for ``--selfblend``: the real face as it is, with an empty target.
+
+After training, the weights are also scored blended toward the warm start (``--alphas``; 1 = the trained model)::
+
+    python scripts/face/adapt.py --run ldm_rel_s42 --source ldm --relative
+
+Writes ``result.json`` (scores per generator, per blend and checkpoint step), ``per_image.npz`` (test pixel counts),
+``trainable.pt`` (the few MB that training changes; score it again with ``--load``, which also takes a full checkpoint) and, with ``--save``,
+``checkpoint.pt`` (blended at the last ``--alphas`` value).
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import os
+import random
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+from torch.utils.data import DataLoader
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import probe  # noqa: E402  (also puts scripts/ on the path)
+from train_specialist import augment, loss_fn, to_tensors  # noqa: E402
+
+GENERATORS = ("ldm", "lama", "pluralistic", "repaint-p2-9k")
+
+
+# --------------------------------------------------------------------------- attachments
+
+class Relative(nn.Module):
+    """Residual added to the decoder's fused map from image-relative features; a no-op at initialisation."""
+
+    def __init__(self, levels: int, dim: int, hidden: int = 128) -> None:
+        super().__init__()
+        self.levels, self.dim = levels, dim
+        self.reduce = nn.Sequential(nn.Conv2d(levels * (dim + 1), hidden, 1, bias=False),
+                                    nn.GroupNorm(16, hidden), nn.GELU())
+        self.out = nn.Conv2d(hidden, dim, 3, padding=1)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, maps: torch.Tensor) -> torch.Tensor:
+        b, _, h, w = maps.shape
+        x = maps.float().view(b, self.levels, self.dim, h, w)
+        mean = x.mean((3, 4), keepdim=True)
+        cos = F.cosine_similarity(x, mean.expand_as(x), dim=2)
+        features = torch.cat([(x - mean).flatten(1, 2), cos], dim=1)
+        return self.out(self.reduce(features.to(maps.dtype)))
+
+
+def attach_relative(model: nn.Module) -> None:
+    model.relative = Relative(len(model.laterals), model.fuse[0].out_channels)
+    model.fuse.register_forward_hook(lambda module, args, out: out + model.relative(args[0]).to(out.dtype))
+
+
+def attach_dsu(model: nn.Module, p: float) -> None:
+    def hook(module, args, out):
+        if not module.training or random.random() >= p:
+            return out
+        x = out.float()
+        mu = x.mean(1, keepdim=True)
+        sig = (x.var(1, keepdim=True) + 1e-6).sqrt()
+        spread_mu = (mu.var(0, keepdim=True) + 1e-6).sqrt().detach()
+        spread_sig = (sig.var(0, keepdim=True) + 1e-6).sqrt().detach()
+        new_mu = mu + torch.randn_like(mu) * spread_mu
+        new_sig = sig + torch.randn_like(sig) * spread_sig
+        return ((x - mu) / sig * new_sig + new_mu).to(out.dtype)
+
+    for block in model.backbone.blocks[: len(model.backbone.blocks) // 2]:
+        block.register_forward_hook(hook)
+
+
+# --------------------------------------------------------------------------- pseudo-fakes
+
+def random_region(size: tuple, rng: random.Random) -> Image.Image:
+    """One to three random polygons covering roughly 3-50 % of the picture."""
+    w, h = size
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    for _ in range(rng.choice((1, 1, 2, 3))):
+        cx, cy = rng.uniform(0.2, 0.8) * w, rng.uniform(0.2, 0.8) * h
+        rx, ry = rng.uniform(0.08, 0.35) * w, rng.uniform(0.08, 0.35) * h
+        n = rng.randint(6, 12)
+        points = []
+        for i in range(n):
+            angle = 2 * math.pi * i / n
+            radius = rng.uniform(0.6, 1.2)
+            points.append((cx + rx * radius * math.cos(angle), cy + ry * radius * math.sin(angle)))
+        draw.polygon(points, fill=255)
+    return mask
+
+
+def degrade(image: Image.Image, rng: random.Random) -> Image.Image:
+    """A local re-rendering: resampling, smoothing or sharpening, noise, recompression, colour."""
+    w, h = image.size
+    ops = rng.sample(("resample", "resample", "blur", "sharpen", "noise", "jpeg", "colour"), rng.randint(1, 3))
+    for op in ops:
+        if op == "resample":
+            f = rng.uniform(0.35, 0.8)
+            modes = (Image.BILINEAR, Image.BICUBIC, Image.LANCZOS, Image.NEAREST)
+            small = image.resize((max(8, int(w * f)), max(8, int(h * f))), rng.choice(modes[:3]))
+            image = small.resize((w, h), rng.choice(modes))
+        elif op == "blur":
+            image = image.filter(ImageFilter.GaussianBlur(rng.uniform(0.5, 2.0)))
+        elif op == "sharpen":
+            image = image.filter(ImageFilter.UnsharpMask(radius=rng.uniform(1.0, 3.0), percent=rng.randint(60, 200)))
+        elif op == "noise":
+            noise = np.random.default_rng(rng.getrandbits(32)).normal(0, rng.uniform(2.0, 8.0), (h, w, 3))
+            image = Image.fromarray(np.clip(np.asarray(image, np.float32) + noise, 0, 255).astype(np.uint8))
+        elif op == "jpeg":
+            buf = io.BytesIO()
+            image.save(buf, "JPEG", quality=rng.randint(30, 80))
+            image = Image.open(buf).convert("RGB")
+        else:
+            for enhancer in (ImageEnhance.Brightness, ImageEnhance.Contrast, ImageEnhance.Color):
+                image = enhancer(image).enhance(rng.uniform(0.85, 1.15))
+    return image
+
+
+def pseudo_fake(image: Image.Image, rng: random.Random):
+    mask = random_region(image.size, rng)
+    feather = mask.filter(ImageFilter.GaussianBlur(rng.uniform(0.0, 0.012) * image.size[0]))
+    return Image.composite(degrade(image, rng), image, feather), mask
+
+
+class TrainMixed(probe.Train):
+    def __init__(self, pools, size, length, seed, reals, share, degrade_region=True):
+        super().__init__(pools, size, length, seed)
+        self.reals, self.share, self.degrade_region = reals, share, degrade_region
+
+    def __getitem__(self, i):
+        rng = random.Random(self.seed * 7_000_003 + i)
+        if self.reals and rng.random() < self.share:
+            image = Image.open(self.reals[rng.randrange(len(self.reals))]["image"]).convert("RGB")
+            pair = pseudo_fake(image, rng) if self.degrade_region else (image, Image.new("L", image.size, 0))
+            return to_tensors(*augment(*pair, self.size, rng))
+        return super().__getitem__(i)
+
+
+# --------------------------------------------------------------------------- run
+
+def blend(params: list, anchor: list, trained: list, names: list, alpha: float) -> None:
+    """``anchor + alpha (trained - anchor)``; the side path has no anchor, only its zero-initialised output scales."""
+    with torch.no_grad():
+        for p, a, t, name in zip(params, anchor, trained, names):
+            p.copy_(t if name.startswith("relative.reduce") else torch.lerp(a, t, alpha))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run", required=True)
+    ap.add_argument("--source", required=True, choices=GENERATORS)
+    ap.add_argument("--root", default="/content/face")
+    ap.add_argument("--out", default="/content/out")
+    ap.add_argument("--relative", action="store_true")
+    ap.add_argument("--dsu", type=float, default=0.0)
+    ap.add_argument("--selfblend", type=float, default=0.0)
+    ap.add_argument("--reals", type=float, default=0.0)
+    ap.add_argument("--steps", type=int, default=900)
+    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--eval-batch", type=int, default=32)
+    ap.add_argument("--size", type=int, default=384)
+    ap.add_argument("--gt-size", type=int, default=256)
+    ap.add_argument("--alphas", type=float, nargs="+", default=[0.5, 0.75, 1.0])
+    ap.add_argument("--checkpoints", type=int, nargs="*", default=[300, 600], help="steps also scored on valid")
+    ap.add_argument("--valid-images", type=int, default=300)
+    ap.add_argument("--init", default=probe.SPECIALIST)
+    ap.add_argument("--workers", type=int, default=10)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--lora-lr", type=float, default=1e-4)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--save", action="store_true", help="also write a full checkpoint.pt, blended at the last --alphas value")
+    ap.add_argument("--splits", nargs="+", default=["valid", "test"], choices=["valid", "test"])
+    ap.add_argument("--load", default=None, help="score a saved trainable.pt instead of training")
+    args = ap.parse_args()
+
+    torch.manual_seed(args.seed)
+    random.seed(args.seed)
+    folder = os.path.join(args.out, args.run)
+    os.makedirs(folder, exist_ok=True)
+    model, config = probe.build(args.init, lora=True)
+    if args.relative:
+        attach_relative(model)
+    if args.dsu:
+        attach_dsu(model, args.dsu)
+    model.cuda()
+
+    pool = probe.load_rows(args.root, f"dolos:train:celebahq/{args.source}")
+    reals = probe.load_rows(args.root, "dolos:train:celebahq/real") if args.selfblend or args.reals else []
+    splits = {}
+    for split in ("valid", "test"):
+        for gen in GENERATORS:
+            rows = probe.load_rows(args.root, f"dolos:{split}:celebahq/{gen}")
+            if split == "valid" and len(rows) > args.valid_images:
+                rows = random.Random(0).sample(rows, args.valid_images)
+            splits[split, gen] = rows
+    print(f"train {len(pool)} reals {len(reals)} " + " ".join(f"{s}/{g}={len(r)}" for (s, g), r in splits.items()), flush=True)
+
+    named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    names, params = [n for n, _ in named], [p for _, p in named]
+    anchor = [p.detach().clone() for p in params]
+    lora = [p for n, p in named if n.endswith(("lora_A", "lora_B"))]
+    head = [p for n, p in named if not n.endswith(("lora_A", "lora_B"))]
+    print(f"trainable: lora {sum(p.numel() for p in lora) / 1e6:.2f}M head {sum(p.numel() for p in head) / 1e6:.2f}M", flush=True)
+    opt = torch.optim.AdamW([{"params": lora, "lr": args.lora_lr}, {"params": head, "lr": args.lr}],
+                            weight_decay=0.05, fused=True)
+    warm = max(1, min(200, args.steps // 10))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: (s + 1) / warm if s < warm else
+                                              0.02 + 0.49 * (1 + math.cos(math.pi * (s - warm) / max(1, args.steps - warm))))
+    dtype = probe.amp_dtype()
+    scaler = torch.amp.GradScaler("cuda", enabled=dtype == torch.float16, init_scale=2.0 ** 12)
+    ema = [p.detach().clone() for p in params]
+    if args.load:
+        saved = torch.load(args.load, map_location="cpu", weights_only=True)
+        if "model_state_dict" in saved:  # a full checkpoint, e.g. one written by probe.py
+            saved = {n: saved["model_state_dict"][n] for n in names if n in saved["model_state_dict"]}
+        if set(saved) != set(names):
+            raise SystemExit("--load does not match the model: check the attachment flags")
+        ema = [saved[n].to(p.device, p.dtype) for n, p in zip(names, params)]
+        args.steps = 0
+    loader = [] if args.load else DataLoader(TrainMixed([pool], args.size, args.steps * args.batch, args.seed, reals, args.selfblend or args.reals,
+                                                   degrade_region=bool(args.selfblend)),
+                        batch_size=args.batch, num_workers=args.workers, pin_memory=True, prefetch_factor=4)
+    result = {"args": vars(args), "gpu": torch.cuda.get_device_name(), "valid": {}, "test": {}}
+    arrays = {}
+
+    def evaluate(split: str, key: str) -> None:
+        cell = {}
+        for gen in GENERATORS:
+            rows = splits[split, gen]
+            raw = probe.score(model, rows, args.size, args.gt_size, args.eval_batch, args.workers)
+            cell[gen] = probe.summarise(rows, raw)
+            if split == "test":
+                arrays.update({f"{key}|{gen}|{k}": raw[k].astype(np.float32) for k in ("tp", "fp", "fn")})
+        result[split][key] = cell
+        print(f"{split.upper()} {args.run} {key}: " + " ".join(f"{g}={cell[g]['iou']:.4f}" for g in GENERATORS), flush=True)
+        with open(os.path.join(folder, "result.json"), "w") as f:
+            json.dump(result, f, indent=1)
+
+    start, seen = time.time(), 0.0
+    model.train()
+    model.input_size = None
+    for step, (x, y) in enumerate(loader, 1):
+        with torch.autocast("cuda", dtype=dtype):
+            logits = model(x.cuda(non_blocking=True))
+        loss = loss_fn(logits, y.cuda(non_blocking=True), pos_weight=1.5)
+        opt.zero_grad(set_to_none=True)
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt)
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        scaler.step(opt)
+        scaler.update()
+        sched.step()
+        with torch.no_grad():
+            torch._foreach_lerp_(ema, [p.detach() for p in params], 1 - min(0.995, step / (step + 10)))
+        seen += float(loss.detach())
+        if step % 100 == 0:
+            print(f"step {step}/{args.steps} loss {seen / 100:.4f} {step * args.batch / (time.time() - start):.1f} img/s", flush=True)
+            seen = 0.0
+        if step in args.checkpoints and step < args.steps:
+            keep = [p.detach().clone() for p in params]
+            with torch.no_grad():
+                torch._foreach_copy_(params, ema)
+            evaluate("valid", f"step{step}_a1")
+            with torch.no_grad():
+                torch._foreach_copy_(params, keep)
+            model.train()
+            model.input_size = None
+    result["train_minutes"] = (time.time() - start) / 60
+    if not args.load:
+        torch.save({n: e.cpu() for n, e in zip(names, ema)}, os.path.join(folder, "trainable.pt"))
+
+    for alpha in args.alphas:
+        blend(params, anchor, ema, names, alpha)
+        for split in args.splits:
+            evaluate(split, f"step{args.steps}_a{alpha:g}")
+    np.savez_compressed(os.path.join(folder, "per_image.npz"), **arrays)
+    if args.save:
+        blend(params, anchor, ema, names, args.alphas[-1])
+        state = {k: v.cpu() for k, v in getattr(model, "slim_state_dict", model.state_dict)().items()}
+        torch.save({"config": config, "model_state_dict": state,
+                    "attachments": {"relative": args.relative}}, os.path.join(folder, "checkpoint.pt"))
+    print(f"RUN_DONE {args.run}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

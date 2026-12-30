@@ -118,3 +118,9 @@ colab stop -s sid                            # ALWAYS
   check each size against the record's API before unzipping.
 - A large `.tar.gz` can be sampled without storing it: stream it with `tarfile` mode `r|gz` and keep every n-th member.
 - T4 throughput, ViT-L + LoRA fine-tune: 9.5 img/s at 384 px (batch 16), 4.9 img/s at 512 px (batch 12).
+
+## Field notes (Dolos adapter session, 29 Dec 2026)
+- A100 and L4 answered 503 for 20 minutes; `--gpu T4 --high-mem` worked (2.17 units/h). ViT-L + LoRA at 384 px,
+  batch 16: 11 img/s, 25 min per 900-step run; one runtime ran a 14-hour job queue.
+- Save only the trainable tensors after each run (a few MB): later rescoring (other blends, other splits) then needs no
+  retraining.
