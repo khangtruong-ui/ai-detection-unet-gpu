@@ -5,24 +5,38 @@ method that is new and beats it. Procedure: [`novelty-hunting`](../.agents/skill
 
 ## Result
 
-**No new method beat the baselines once the decision threshold was controlled for.** The work instead found that
-most of the cross-generator gap at the fixed cut of 0.5, and more than half of PR 55's gain, is threshold placement.
+**No new method beat the baselines once the decision threshold was controlled for.** The work instead found that a
+large part of the cross-generator gap at the fixed cut of 0.5, and about two thirds of PR 55's gain, is threshold
+placement.
 
-| Mean IoU on the 12 unseen-generator cells, %, test, seed 42 | cut 0.5 | label-free cut | pixel AUROC |
-|---|---:|---:|---:|
-| plain `dino_lora` | 42.6 | 46.4 | 91.6 |
-| PR 55 (pseudo-fakes + 0.75 blend) | 47.0 | 48.1 | 91.7 |
-| dominant-cue erasure (new here) | 44.7 | 46.7 | 91.7 |
-| plain + PR 55, probabilities averaged | 45.5 | 48.6 | 92.2 |
+Mean IoU on the 12 unseen-generator cells, %, test, mean ± sd over seeds 42/43/44:
+
+| Model | cut 0.5 | label-free cut | best cut per picture (ceiling) | pixel AUROC |
+|---|---:|---:|---:|---:|
+| plain `dino_lora` | 43.2 ± 0.5 | 46.8 ± 0.4 | 56.3 | 91.8 |
+| PR 55 (pseudo-fakes + 0.75 blend) | 47.3 ± 0.3 | 48.1 ± 0.2 | 58.2 | 91.8 |
+| dominant-cue erasure (new here) | 44.9 ± 0.2 | 46.7 ± 0.2 | 56.9 | 91.7 |
+| plain + PR 55, probabilities averaged | 46.0 ± 0.4 | 48.7 ± 0.2 | 59.7 | 92.3 |
+
+Same-generator IoU:
+
+| Model | cut 0.5 | label-free cut |
+|---|---:|---:|
+| plain | 75.5 | 74.7 |
+| PR 55 | 70.8 | 69.8 |
+| erasure | 74.5 | 73.7 |
+| plain + PR 55 | 74.3 | 72.4 |
 
 * **Label-free cut** (`area_set`): one threshold per unlabeled test set, chosen so that the mean marked area equals the
   mean forged area of the *training* generator. It needs the whole target set at once, so it is **transductive** and
   not comparable with published fixed-cut numbers.
-* It is not uniformly better: trained on Repaint-P2 and tested on LDM it lowers IoU from 35.4 to 27.0.
-* Same-generator IoU under it: plain 74.8, PR 55 69.9, erasure 73.8.
+* It is not uniformly better: trained on Repaint-P2 and tested on LDM it lowers IoU from 35.4 to 27.0 (seed 42).
+* The averaged-probability ensemble is a known technique (two forward passes), listed because it is the best model
+  under the label-free cut and in AUROC, not as a contribution.
 
-**What this says about PR 55:** its +4.4 at cut 0.5 is +1.7 under the label-free cut and +2.1 with each picture's best
-cut, and pixel AUROC does not move. Its same-generator cost stays under every cut.
+**What this says about PR 55:** its gain per seed is +4.4 / +4.3 / +3.8 at cut 0.5 and +1.6 / +1.3 / +0.9 under the
+label-free cut, and pixel AUROC does not move (+0.1 / +0.1 / -0.1). Its same-generator cost stays under both cuts.
+The gain that remains is real but small.
 
 ## Why the cross-generator cells fail
 
@@ -31,9 +45,13 @@ Trained on one generator, scored on the others (plain model, valid split):
 * **The pictures are often ranked right.** Pixel AUROC is 0.79 to 0.99 on unseen generators.
 * **Confidence is low, background is clean.** Trained on Pluralistic, the mean probability inside an LDM edit is 0.10
   and outside 0.01, so the 0.5 cut marks almost nothing.
-* **The features hold more than the head reads.** A linear probe on the source model's own backbone tokens, given true
-  target labels, scores far above the model in the worst cells (Pluralistic → Repaint-P2: 58 against 25 IoU).
-* The unchanged generic specialist, never trained on Dolos, beats the Pluralistic-trained model on LDM and Repaint-P2.
+* **The features hold more than the head reads.** A linear probe on the source model's own backbone tokens, fitted
+  with true target labels on half the images and scored on the other half, is far above the model in the worst cells
+  (Pluralistic → Repaint-P2: 61 IoU against 25 at cut 0.5, and 37 at the model's best single cut). So the threshold
+  is not the whole gap.
+* **The untrained specialist looks better than the trained model only because of the cut.** The generic specialist,
+  never trained on Dolos, beats the Pluralistic-trained model on LDM and Repaint-P2 at 0.5 (test: 22.6 vs 8.0, 38.9
+  vs 23.3), but loses under the label-free cut (13.4 vs 23.8, 36.9 vs 39.7) and in AUROC.
 
 ## Ideas, prior art and outcome
 
@@ -74,16 +92,16 @@ Screening on the two sources where it helped most (trained on Pluralistic and on
 | erasure + pseudo-fakes | 41.9 | 84.5 |
 | PR 55 | 40.5 | 81.6 |
 
-The random-direction control shows the effect belongs to the direction. Over all four sources it shrinks to +2.1
-(it helps from Pluralistic and LaMa, not from Repaint-P2 or LDM), and under the label-free cut to +0.3. On these two
-sources its AUROC gain (89.3 → 90.0) is the same as channel dropout's (90.0). **Not adopted.**
+The random-direction control shows the effect belongs to the direction. Over all four sources it shrinks to +1.7
+(three seeds; it helps from Pluralistic and LaMa, not from Repaint-P2 or LDM), and under the label-free cut to -0.1.
+On the two screening sources its AUROC gain (89.3 → 90.0) is the same as channel dropout's (90.0). **Not adopted.**
 
 One lead, not pursued: erasing on every picture and training on Pluralistic raises unseen AUROC (LDM 0.78 → 0.82,
 Repaint-P2 0.88 → 0.92), but the same setting wrecks LaMa-trained transfer to Pluralistic (0.98 → 0.91).
 
 ## Caveats
 
-* The tables above are one seed. Scoring of PR 55's seeds 43 and 44 and erasure's seeds is reported below.
+* The headline tables are three seeds; the screening table, per-idea outcomes and diagnostics are one seed (42).
 * One model family, CelebA-HQ faces, 900 test images per generator.
 * The label-free cut uses the unlabeled target set and the training generator's mean forged area.
 * Kill tests and screening used the valid or test split as stated; erasure's variant was chosen after seeing test
@@ -91,8 +109,8 @@ Repaint-P2 0.88 → 0.92), but the same setting wrecks LaMa-trained transfer to 
 
 ## Reproduce
 
-GPU runtime with the repository installed (Kaggle T4 x2 and Colab T4 were used; plain runs reproduce PR 54/55 to the
-last digit on both):
+GPU runtime with the repository installed (Kaggle T4 x2 and Colab T4 were used; plain runs agree with PR 55's
+within 0.001 IoU):
 
 ```bash
 python scripts/face/prep_data.py dolos --root /tmp/face
@@ -102,3 +120,10 @@ python scripts/face/novelty_diag.py --root /tmp/face --runs /tmp/out --out /tmp/
 python scripts/face/score_runs.py --root /tmp/face --runs /tmp/out --out scores.json
 python scripts/face/novelty_report.py scores.json
 ```
+
+Seeds 43 and 44 of PR 55's runs were re-scored from their weights in the private model repository
+`KhangTruong/dolos-adapter` (`c_<source>_{base,sbi}_s{43,44}/trainable.pt`) with `score_runs.py --seed 43` / `44`.
+Raw score files (every run, cut and cell) and the Colab logs are in the same repository under
+`novelty_2026-12-30/`. No checkpoint of this study was uploaded to the Hub because none beat the baselines; the trained
+weights of seeds 42 and 44 remain only in the outputs of the private Kaggle kernels
+`khangtruong1108/dolos-novelty-{diag,r2,r3,s44}`.
