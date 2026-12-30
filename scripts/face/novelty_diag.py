@@ -10,6 +10,8 @@
 ``normal``   kill test, generator-free: per-position Mahalanobis distance from authentic aligned faces.
 ``swap``     kill test, inference only: placebo-controlled transplant of test cells into authentic donor faces.
 ``selfcal``  kill test, inference only: the cut chosen on degraded regions of the same picture.
+``readout``  kill test: linear directions of the source-adapted tokens, one after another, and which of them
+             also separate pseudo-fakes; scored on every generator.
 ``context``  kill test, generator-free: how well each token of the frozen backbone is predicted from a picture
              in which that token's block is blanked. Forgeries too predictable or too surprising?
 
@@ -355,7 +357,8 @@ def stage_normal(args) -> None:
         cov = o / count - mean[..., :, None] * mean[..., None, :]
         shared = cov.mean((0, 1))
         cov = 0.9 * cov + 0.1 * shared + 1e-3 * torch.eye(96, device="cuda", dtype=cov.dtype)
-        stats.append((mean.float(), torch.linalg.inv(cov).float()))
+        # on CPU: the T4 image has no CUDA kernel for the batched solver
+        stats.append((mean.float(), torch.linalg.inv(cov.cpu()).to(mean.device).float()))
 
     def maps_fn(x):
         out = {}
@@ -537,6 +540,178 @@ def stage_selfcal(bank: Bank, args) -> None:
             save(args.out, "selfcal", result)
 
 
+# --------------------------------------------------------------------------- which directions travel
+
+@torch.inference_mode()
+def two_layer_tokens(bank: Bank, x: torch.Tensor) -> torch.Tensor:
+    """Middle and last tapped layers of the current weights, [B, h, w, 2C]."""
+    idx = [bank.model.layer_indices[1], bank.model.layer_indices[-1]]
+    with autocast():
+        feats = bank.model.backbone.forward_intermediates(
+            x, indices=idx, output_fmt="NCHW", intermediates_only=True, norm=True)
+    return torch.cat([f.float() for f in feats], 1).permute(0, 2, 3, 1)
+
+
+def token_set(bank: Bank, pairs: list):
+    """(PIL image, PIL mask) pairs -> tokens [n, C] and labels [n], half covered tokens left out."""
+    tokens, labels = [], []
+    for i in range(0, len(pairs), 16):
+        chunk = pairs[i:i + 16]
+        x = torch.stack([to_tensors(a.resize((SIZE, SIZE), Image.BILINEAR), m.resize((8, 8)))[0] for a, m in chunk]).cuda()
+        y = torch.stack([torch.from_numpy(np.array(m.resize((GT, GT), Image.BILINEAR)) >= 128) for _, m in chunk]).cuda()
+        t = two_layer_tokens(bank, x)
+        cover = F.adaptive_avg_pool2d(y.float()[:, None], t.shape[1:3])[:, 0]
+        keep = (cover < 0.1) | (cover > 0.9)
+        tokens.append(t[keep].half().cpu())
+        labels.append((cover[keep] > 0.9).float().cpu())
+    return torch.cat(tokens), torch.cat(labels)
+
+
+def subsample(x: torch.Tensor, y: torch.Tensor, n: int, seed: int = 0):
+    pick = torch.randperm(len(x), generator=torch.Generator().manual_seed(seed))[:n]
+    return x[pick].cuda().float(), y[pick].cuda()
+
+
+def probe_direction(z: torch.Tensor, y: torch.Tensor, decay: float = 1e-2):
+    """Balanced logistic regression on standardised tokens -> (weight, bias)."""
+    w = torch.zeros(z.shape[1], device=z.device, requires_grad=True)
+    b = torch.zeros(1, device=z.device, requires_grad=True)
+    opt = torch.optim.LBFGS([w, b], max_iter=100, line_search_fn="strong_wolfe")
+    weight = torch.where(y > 0.5, 0.5 / y.mean(), 0.5 / (1 - y.mean()))
+
+    def closure():
+        opt.zero_grad()
+        loss = F.binary_cross_entropy_with_logits(z @ w + b, y, weight=weight) + decay * w.square().sum()
+        loss.backward()
+        return loss
+
+    opt.step(closure)
+    return w.detach(), b.detach()
+
+
+def token_auc(score: torch.Tensor, y: torch.Tensor) -> float:
+    order = score.argsort()
+    rank = torch.empty_like(score, dtype=torch.float64)
+    rank[order] = torch.arange(1, len(score) + 1, device=score.device, dtype=torch.float64)
+    n = float(y.sum())
+    return float((rank[y > 0.5].sum() - n * (n + 1) / 2) / (n * (len(y) - n)))
+
+
+def build_readouts(source, pseudo, directions: int):
+    """Linear readouts from labelled source tokens and pseudo-fake tokens; no target data.
+
+    Directions are found one after another, each on tokens with the earlier ones projected out. ``certified``
+    weighs a direction by how well it also separates pseudo-fakes, which no generator made.
+    """
+    xs, ys = subsample(*source, 120_000)
+    xp, yp = subsample(*pseudo, 120_000, seed=1)
+    mean, std = xs.mean(0), xs.std(0) + 1e-4
+    zs, zp = (xs - mean) / std, (xp - mean) / std
+    weights, biases, scales, cert, src_auc = [], [], [], [], []
+    rest = zs.clone()
+    for k in range(directions):
+        w, b = probe_direction(rest, ys)
+        u = F.normalize(w, dim=0)
+        logit_s = rest @ w + b
+        # the same projections applied to the pseudo-fake tokens
+        zq = zp
+        for prev in weights:
+            v = F.normalize(prev, dim=0)
+            zq = zq - (zq @ v)[:, None] * v
+        cert.append(max(0.0, token_auc(zq @ w, yp) - 0.5))
+        src_auc.append(token_auc(logit_s, ys))
+        weights.append(w)
+        biases.append(b)
+        scales.append(logit_s.std() + 1e-4)
+        rest = rest - (rest @ u)[:, None] * u
+    w_all, b_all, sc = torch.stack(weights), torch.cat(biases), torch.stack(scales)
+
+    def parts(t: torch.Tensor) -> torch.Tensor:  # [n, K] standardised logits of every direction
+        z = (t - mean) / std
+        out = []
+        for k in range(directions):
+            out.append((z @ w_all[k] + b_all[k]) / sc[k])
+            v = F.normalize(w_all[k], dim=0)
+            z = z - (z @ v)[:, None] * v
+        return torch.stack(out, 1)
+
+    def combine(coeff: torch.Tensor):
+        """Weighted sum of direction logits, rescaled on source tokens so that 0 is the cut."""
+        train = parts(xs) @ coeff
+        a, c = probe_direction((train / train.std())[:, None], ys, decay=0.0)
+        spread = train.std()
+        return lambda t: (parts(t) @ coeff) / spread * a[0] + c
+
+    one = torch.zeros(directions, device=xs.device)
+    one[0] = 1
+    cert_t = torch.tensor(cert, device=xs.device, dtype=torch.float32)
+    readouts = {"probe1": combine(one), "all_dirs": combine(torch.ones_like(one) / directions),
+                "certified": combine(cert_t / cert_t.sum().clamp(min=1e-6))}
+    for k in (1, 3, 7):
+        if k < directions:
+            e = torch.zeros_like(one)
+            e[k] = 1
+            readouts[f"dir{k + 1}"] = combine(e)
+
+    def plain(x, y):
+        w, b = probe_direction((x - mean) / std, y)
+        return lambda t: ((t - mean) / std) @ w + b
+
+    readouts["pseudo_only"] = plain(xp, yp)
+    readouts["source_plus_pseudo"] = plain(torch.cat([xs, xp]), torch.cat([ys, yp]))
+    info = {"source_auc": src_auc, "certificate": cert}
+    return readouts, info, plain
+
+
+def stage_readout(bank: Bank, args) -> None:
+    """Kill test (inference + linear algebra): do other directions than the first one travel to unseen generators?"""
+    import adapt
+
+    result = {}
+    reals = real_rows(args, "train", 600)
+    rng = random.Random(11)
+    pseudo_pairs = [adapt.pseudo_fake(Image.open(r["image"]).convert("RGB"), rng) for r in reals]
+    zero_maps = {}
+    bank.use("zero")
+    for gen in GENERATORS:
+        zero_maps[gen] = torch.cat([bank.prob(x).half().cpu() for x, _ in batches(valid_rows(args.root, gen, args.images))])
+    for name in [n for n in bank.runs if n.endswith(f"_s{args.seed}")]:
+        source = name.split("_")[0]
+        bank.use(name)
+        train_rows = probe.load_rows(args.root, f"dolos:train:celebahq/{source}")
+        train_rows = random.Random(2).sample(train_rows, 600)
+        readouts, info, plain = build_readouts(token_set(bank, [probe.open_pair(r) for r in train_rows]),
+                                               token_set(bank, pseudo_pairs), args.directions)
+        print("readout", name, "certificates", [round(c, 3) for c in info["certificate"]], flush=True)
+        result[f"{name}|info"] = info
+        for gen in GENERATORS:
+            rows = valid_rows(args.root, gen, args.images)
+            tokens, probs, truth = [], [], []
+            for x, y in batches(rows):
+                tokens.append(two_layer_tokens(bank, x).half().cpu())
+                probs.append(bank.prob(x).half().cpu())
+                truth.append(y.cpu())
+            tokens, probs, truth = torch.cat(tokens), torch.cat(probs), torch.cat(truth)
+            n, h, w, c = tokens.shape
+            true = (F.adaptive_avg_pool2d(truth.cuda().float()[:, None], (h, w))[:, 0] > 0.5).float().cpu()
+            oracle = plain(*subsample(tokens[0::2].reshape(-1, c), true[0::2].reshape(-1), 120_000))
+            model_scores, ensembles = Scores(), {"zero_mean": Scores(), "zero_max": Scores()}
+            for i in range(0, n, 16):
+                p, y = probs[i:i + 16].cuda().float(), truth[i:i + 16].cuda()
+                z = zero_maps[gen][i:i + 16].cuda().float()
+                model_scores.add(p, y)
+                ensembles["zero_mean"].add(0.5 * (p + z), y)
+                ensembles["zero_max"].add(torch.maximum(p, z), y)
+            cell = {"model": model_scores.summary(), **{k: v.summary() for k, v in ensembles.items()}}
+            for key, fn in readouts.items():
+                cell[key] = score_tokens(lambda t, i, fn=fn: fn(t), tokens, probs, truth)
+            cell["oracle_odd_half"] = score_tokens(lambda t, i: oracle(t), tokens[1::2], probs[1::2], truth[1::2])
+            result[f"{name}|{gen}"] = cell
+            brief = {k: (round(v["iou"], 3) if "iou" in v else [round(s["iou"], 3) for s in v.values()]) for k, v in cell.items()}
+            print("readout", name, "->", gen, brief, flush=True)
+            save(args.out, "readout", result)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default="/tmp/face")
@@ -549,14 +724,16 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--forgeries", type=int, default=6)
+    ap.add_argument("--directions", type=int, default=16)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     bank = None
     for stage in args.stages:
         start = time.time()
-        if stage in ("maps", "mine", "swap", "selfcal"):
+        if stage in ("maps", "mine", "swap", "selfcal", "readout"):
             bank = bank or Bank(args.runs)
-            {"maps": stage_maps, "mine": stage_mine, "swap": stage_swap, "selfcal": stage_selfcal}[stage](bank, args)
+            {"maps": stage_maps, "mine": stage_mine, "swap": stage_swap, "selfcal": stage_selfcal,
+             "readout": stage_readout}[stage](bank, args)
         else:
             {"pairs": stage_pairs, "normal": stage_normal, "context": stage_context}[stage](args)
         print(f"STAGE_DONE {stage} {(time.time() - start) / 60:.1f} min", flush=True)

@@ -8,6 +8,7 @@ Trains on one generator exactly as ``probe.py`` does (same warm start, data, sch
 ``--dsu P``       Uncertainty-modelled feature statistics (Li et al., ICLR 2022) on the first half of the blocks.
 ``--selfblend P`` with probability P a training item is a real face with one region locally degraded and pasted
                   back; the region is the target. Uses no generator.
+``--erase P``     per image with probability P, remove the running fake-minus-authentic token direction.
 ``--reals P``     control for ``--selfblend``: the real face as it is, with an empty target.
 
 After training, the weights are also scored blended toward the warm start (``--alphas``; 1 = the trained model)::
@@ -86,6 +87,43 @@ def attach_dsu(model: nn.Module, p: float) -> None:
 
     for block in model.backbone.blocks[: len(model.backbone.blocks) // 2]:
         block.register_forward_hook(hook)
+
+
+class Eraser:
+    """Dominant-cue erasure: with probability ``p`` per image, remove from each tapped token map its component along
+    the running inside-minus-outside mean direction, so the decoder and LoRA must also carry other evidence.
+    Training only; ``random_dir`` erases a fixed random direction instead (control)."""
+
+    def __init__(self, model: nn.Module, p: float, random_dir: bool = False) -> None:
+        self.p, self.random_dir, self.mask = p, random_dir, None
+        self.directions = [None] * len(model.laterals)
+        for i, lateral in enumerate(model.laterals):
+            lateral.register_forward_pre_hook(self.hook(i, lateral))
+
+    def hook(self, i: int, lateral: nn.Module):
+        def pre(module, args):
+            if not lateral.training or self.mask is None:
+                return None
+            x = args[0].float()
+            b, c, h, w = x.shape
+            m = F.adaptive_avg_pool2d(self.mask, (h, w))
+            with torch.no_grad():
+                if self.random_dir:
+                    if self.directions[i] is None:
+                        g = torch.Generator().manual_seed(100 + i)
+                        self.directions[i] = torch.randn(c, generator=g).to(x.device)
+                elif m.sum() > 1:
+                    d = (x * m).sum((0, 2, 3)) / m.sum() - (x * (1 - m)).sum((0, 2, 3)) / (1 - m).sum().clamp(min=1)
+                    old = self.directions[i]
+                    self.directions[i] = d if old is None else 0.95 * old + 0.05 * d
+                if self.directions[i] is None:
+                    return None
+                u = F.normalize(self.directions[i], dim=0).view(1, c, 1, 1)
+                chosen = (torch.rand(b, 1, 1, 1, device=x.device) < self.p).float()
+            x = x - chosen * (x * u).sum(1, keepdim=True) * u
+            return (x.to(args[0].dtype),)
+
+        return pre
 
 
 # --------------------------------------------------------------------------- pseudo-fakes
@@ -172,6 +210,8 @@ def main() -> None:
     ap.add_argument("--out", default="/content/out")
     ap.add_argument("--relative", action="store_true")
     ap.add_argument("--dsu", type=float, default=0.0)
+    ap.add_argument("--erase", type=float, default=0.0, help="dominant-cue erasure probability")
+    ap.add_argument("--erase-random", action="store_true", help="control: erase a fixed random direction")
     ap.add_argument("--selfblend", type=float, default=0.0)
     ap.add_argument("--reals", type=float, default=0.0)
     ap.add_argument("--steps", type=int, default=900)
@@ -201,6 +241,7 @@ def main() -> None:
         attach_relative(model)
     if args.dsu:
         attach_dsu(model, args.dsu)
+    eraser = Eraser(model, args.erase, args.erase_random) if args.erase else None
     model.cuda()
 
     pool = probe.load_rows(args.root, f"dolos:train:celebahq/{args.source}")
@@ -259,6 +300,8 @@ def main() -> None:
     model.train()
     model.input_size = None
     for step, (x, y) in enumerate(loader, 1):
+        if eraser:
+            eraser.mask = y.cuda(non_blocking=True)
         with torch.autocast("cuda", dtype=dtype):
             logits = model(x.cuda(non_blocking=True))
         loss = loss_fn(logits, y.cuda(non_blocking=True), pos_weight=1.5)
