@@ -182,41 +182,70 @@ class Diluter:
         return (torch.where(forged[:, None], mixed, flat).view(b, c, h, w).to(args[0].dtype),)
 
 
+def otsu(logits: torch.Tensor, bins: int = 256) -> torch.Tensor:
+    """Otsu's cut per row of ``logits`` (clipped to [-12, 12])."""
+    x = logits.clamp(-12, 12)
+    index = ((x + 12) / 24 * (bins - 1)).round().long()
+    hist = torch.zeros(len(x), bins, device=x.device).scatter_add_(1, index, torch.ones_like(x))
+    levels = torch.linspace(-12, 12, bins, device=x.device)
+    weight = hist.cumsum(1)
+    mass = (hist * levels).cumsum(1)
+    rest = weight[:, -1:] - weight
+    between = weight * rest * (mass / weight.clamp(min=1) - (mass[:, -1:] - mass) / rest.clamp(min=1)) ** 2
+    return levels[between.argmax(1)][:, None]
+
+
+def pixel_auroc(score: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+    """Per-image AUROC; NaN when a class is absent."""
+    rank = torch.empty_like(score)
+    rank.scatter_(1, score.argsort(1), torch.arange(1, score.shape[1] + 1, device=score.device,
+                                                    dtype=score.dtype).expand_as(score))
+    n = gt.sum(1).float()
+    m = gt.shape[1] - n
+    return ((rank * gt).sum(1) - n * (n + 1) / 2) / (n * m)
+
+
 @torch.inference_mode()
 def calibrated(model, rows: list, size: int, gt_size: int, batch: int, workers: int, area: float) -> dict:
-    """IoU under cuts that need no target labels, next to the fixed cut and the best cut per picture.
+    """Threshold-free ranking (``auc``) and IoU under cuts that need no target labels, next to the fixed 0.5.
 
-    ``area_image``: each picture marks the training generator's mean forged share. ``area_set``: one cut for the whole
-    unlabeled set such that the mean marked share equals it. ``best``: ceiling, uses the truth."""
+    ``otsu``: Otsu's cut on each picture's logits. ``mid``: halfway between the picture's median and 99th percentile
+    logit. ``area_image``: each picture marks the training generator's mean forged share. ``area_set``: one cut for
+    the whole unlabeled set such that the mean marked share equals it. ``best``: ceiling, uses the truth."""
     model.eval()
     model.input_size = size
-    probs, truth = [], []
+    logits, truth = [], []
     for x, y, _ in DataLoader(probe.Test(rows, size, gt_size), batch_size=batch, num_workers=workers):
         with torch.autocast("cuda", dtype=probe.amp_dtype()):
-            logits = model(x.cuda(non_blocking=True))
-        prob = F.interpolate(torch.sigmoid(logits.float()), (gt_size, gt_size), mode="bilinear", align_corners=False)
-        probs.append(prob.flatten(1).half().cpu())
+            out = model(x.cuda(non_blocking=True))
+        out = F.interpolate(out.float(), size=(gt_size, gt_size), mode="bilinear", align_corners=False)
+        logits.append(out.flatten(1).half().cpu())
         truth.append(y.flatten(1))
-    probs, truth = torch.cat(probs).float(), torch.cat(truth)
+    logits, truth = torch.cat(logits), torch.cat(truth)
 
     def iou(pred, gt):
         union = (pred | gt).sum(1)
         return torch.where(union > 0, (pred & gt).sum(1) / union.clamp(min=1), torch.ones(len(pred), device=pred.device))
 
-    values = {"fixed": [], "area_image": [], "best": []}
+    values = {k: [] for k in ("auc", "fixed", "otsu", "mid", "area_image", "best")}
     keep = max(1, int(round(area * gt_size * gt_size)))
-    for i in range(0, len(probs), batch):
-        p, y = probs[i:i + batch].cuda(), truth[i:i + batch].cuda()
-        values["fixed"].append(iou(p > 0.5, y))
-        values["area_image"].append(iou(p >= p.topk(keep, dim=1).values[:, -1:], y))
-        cuts = (0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
-        values["best"].append(torch.stack([iou(p > t, y) for t in cuts], 1).amax(1))
-    out = {k: float(torch.cat(v).mean()) for k, v in values.items()}
-    sample = probs.flatten()[:: max(1, probs.numel() // 4_000_000)]
+    for i in range(0, len(logits), batch):
+        z, y = logits[i:i + batch].cuda().float(), truth[i:i + batch].cuda()
+        values["auc"].append(pixel_auroc(z, y))
+        values["fixed"].append(iou(z > 0, y))
+        values["otsu"].append(iou(z > otsu(z), y))
+        ordered = z.sort(1).values
+        middle = 0.5 * (ordered[:, z.shape[1] // 2] + ordered[:, int(0.99 * z.shape[1])])
+        values["mid"].append(iou(z > middle[:, None], y))
+        values["area_image"].append(iou(z >= z.topk(keep, dim=1).values[:, -1:], y))
+        cuts = (-7.0, -5.0, -4.0, -3.0, -2.2, -1.4, -0.85, -0.4, 0.0, 0.4, 0.85, 1.4, 2.2, 3.0)
+        values["best"].append(torch.stack([iou(z > t, y) for t in cuts], 1).amax(1))
+    out = {k: float(torch.cat(v).nanmean()) for k, v in values.items()}
+    sample = logits.flatten()[:: max(1, logits.numel() // 4_000_000)].float()
     cut = float(torch.quantile(sample, 1 - area))
-    out["area_set"] = float(torch.cat([iou(probs[i:i + batch].cuda() > cut, truth[i:i + batch].cuda())
-                                       for i in range(0, len(probs), batch)]).mean())
-    out["set_cut"] = cut
+    out["area_set"] = float(torch.cat([iou(logits[i:i + batch].cuda().float() > cut, truth[i:i + batch].cuda())
+                                       for i in range(0, len(logits), batch)]).mean())
+    out["set_cut"] = 1 / (1 + math.exp(-cut))
     return out
 
 
