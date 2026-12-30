@@ -94,9 +94,12 @@ class Eraser:
     the running inside-minus-outside mean direction, so the decoder and LoRA must also carry other evidence.
     Training only; ``random_dir`` erases a fixed random direction instead (control)."""
 
-    def __init__(self, model: nn.Module, p: float, random_dir: bool = False) -> None:
-        self.p, self.random_dir, self.mask = p, random_dir, None
+    def __init__(self, model: nn.Module, p: float, random_dir: bool = False, k: int = 0) -> None:
+        """``k > 0``: erase the top ``k`` directions of recent per-image differences instead of their mean."""
+        self.p, self.random_dir, self.k, self.mask = p, random_dir, k, None
         self.directions = [None] * len(model.laterals)
+        self.buffers = [[] for _ in model.laterals]
+        self.calls = [0] * len(model.laterals)
         for i, lateral in enumerate(model.laterals):
             lateral.register_forward_pre_hook(self.hook(i, lateral))
 
@@ -112,18 +115,36 @@ class Eraser:
                     if self.directions[i] is None:
                         g = torch.Generator().manual_seed(100 + i)
                         self.directions[i] = torch.randn(c, generator=g).to(x.device)
+                elif self.k:
+                    n_in, n_out = m.sum((2, 3)), (1 - m).sum((2, 3))
+                    usable = ((n_in >= 1) & (n_out >= 1))[:, 0]
+                    d = (x * m).sum((2, 3)) / n_in.clamp(min=1) - (x * (1 - m)).sum((2, 3)) / n_out.clamp(min=1)
+                    self.buffers[i] = (self.buffers[i] + list(F.normalize(d[usable], dim=1).cpu()))[-256:]
+                    self.calls[i] += 1
+                    if len(self.buffers[i]) >= 4 * self.k and (self.directions[i] is None or self.calls[i] % 20 == 0):
+                        # on CPU: the T4 image lacks CUDA kernels for some solvers
+                        v = torch.linalg.svd(torch.stack(self.buffers[i]), full_matrices=False).Vh[: self.k]
+                        self.directions[i] = v.to(x.device)
                 elif m.sum() > 1:
                     d = (x * m).sum((0, 2, 3)) / m.sum() - (x * (1 - m)).sum((0, 2, 3)) / (1 - m).sum().clamp(min=1)
                     old = self.directions[i]
                     self.directions[i] = d if old is None else 0.95 * old + 0.05 * d
                 if self.directions[i] is None:
                     return None
-                u = F.normalize(self.directions[i], dim=0).view(1, c, 1, 1)
+                u = self.directions[i]
+                u = u if u.dim() == 2 else F.normalize(u, dim=0)[None]  # [k, c], orthonormal rows
                 chosen = (torch.rand(b, 1, 1, 1, device=x.device) < self.p).float()
-            x = x - chosen * (x * u).sum(1, keepdim=True) * u
+            x = x - chosen * torch.einsum("bkhw,kc->bchw", torch.einsum("bchw,kc->bkhw", x, u), u)
             return (x.to(args[0].dtype),)
 
         return pre
+
+
+def attach_channel_drop(model: nn.Module, p: float) -> None:
+    """Control for erasure: drop whole feature channels of the tapped token maps (training only)."""
+    for lateral in model.laterals:
+        lateral.register_forward_pre_hook(
+            lambda module, args: (F.dropout2d(args[0].float(), p).to(args[0].dtype),) if module.training else None)
 
 
 # --------------------------------------------------------------------------- pseudo-fakes
@@ -211,6 +232,8 @@ def main() -> None:
     ap.add_argument("--relative", action="store_true")
     ap.add_argument("--dsu", type=float, default=0.0)
     ap.add_argument("--erase", type=float, default=0.0, help="dominant-cue erasure probability")
+    ap.add_argument("--erase-k", type=int, default=0, help="erase the top K difference directions, not the mean one")
+    ap.add_argument("--channel-drop", type=float, default=0.0, help="control: drop token channels at this rate")
     ap.add_argument("--erase-random", action="store_true", help="control: erase a fixed random direction")
     ap.add_argument("--selfblend", type=float, default=0.0)
     ap.add_argument("--reals", type=float, default=0.0)
@@ -241,7 +264,9 @@ def main() -> None:
         attach_relative(model)
     if args.dsu:
         attach_dsu(model, args.dsu)
-    eraser = Eraser(model, args.erase, args.erase_random) if args.erase else None
+    eraser = Eraser(model, args.erase, args.erase_random, args.erase_k) if args.erase else None
+    if args.channel_drop:
+        attach_channel_drop(model, args.channel_drop)
     model.cuda()
 
     pool = probe.load_rows(args.root, f"dolos:train:celebahq/{args.source}")
