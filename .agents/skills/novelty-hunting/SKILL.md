@@ -99,3 +99,6 @@ result; a renamed known method is not.
   - Dominant-cue erasure (removing the forged-minus-authentic token direction in training) and evidence dilution did
     not survive that control.
   - Scripts: `scripts/face/score_runs.py` (every run and model pair under several cuts), `novelty_report.py`.
+* Decision cuts on Dolos (one seed, 31 Dec 2026, `docs/dolos_calibration.md`): known per-picture cuts need no target
+  data and match the whole-test-set cut; all of them flag authentic faces. Report the authentic flag rate with any cut.
+

@@ -124,3 +124,11 @@ colab stop -s sid                            # ALWAYS
   batch 16: 11 img/s, 25 min per 900-step run; one runtime ran a 14-hour job queue.
 - Save only the trainable tensors after each run (a few MB): later rescoring (other blends, other splits) then needs no
   retraining.
+
+## Field notes (lost calibration run, 31 Dec 2026)
+- `colab exec --timeout N` gives up after N seconds of **silence**; the runtime was released about 25 min later with
+  the job unfinished. Print a heartbeat from the blocking cell (or use `--timeout 0`), and upload results in small
+  parts as they are produced, never only at the end.
+- A watcher must also end when the runtime is gone: `colab download` then fails on every try, so a loop waiting for
+  `DONE` or `Traceback` spins silently (13 hours here). Check `colab sessions` in the loop and put a deadline on it.
+
