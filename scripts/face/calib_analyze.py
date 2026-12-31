@@ -129,7 +129,7 @@ def quality_features(s: Set) -> tuple:
 
 # --------------------------------------------------------------------------- evaluation
 
-def evaluate_model(data: dict, tag: str, rng: np.random.Generator) -> dict:
+def evaluate_model(data: dict, tag: str, rng: np.random.Generator, area: float) -> dict:
     """rule name -> {split -> {"cells": {gen: per-picture IoU}, "alarm": float}} and the chosen parameters."""
     source = tag.rsplit("_", 1)[0]
     sets = {name: Set(data, f"{tag}|{name}")
@@ -172,6 +172,14 @@ def evaluate_model(data: dict, tag: str, rng: np.random.Generator) -> dict:
         chosen[name] = parameter
         add(name, rule)
 
+    # mark nothing unless the picture's peak passes a gate set on authentic faces, then cut by expected IoU
+    peak = real.quantile(0.995)
+    for a in (0.05, 0.2, 0.5):
+        gate = float(np.quantile(peak, 1 - a))
+        chosen[f"gated expected IoU, authentic FPR {a:g}"] = gate
+        add(f"gated expected IoU, authentic FPR {a:g}",
+            lambda s, gate=gate: np.where(s.quantile(0.995) > gate, expected_iou(s, 0, 1.0), 240))
+
     # learned: predict the IoU of each cut from label-free features, trained on source valid + pseudo-fakes
     parts = [quality_features(src), quality_features(pseudo)]
     model = HistGradientBoostingRegressor(max_depth=4, learning_rate=0.05, max_iter=300, random_state=0)
@@ -187,13 +195,22 @@ def evaluate_model(data: dict, tag: str, rng: np.random.Generator) -> dict:
     add("learned quality predictor", learned)
 
     # --- k unlabeled target pictures
-    area = float(src.pos.sum(1).mean() / PIXELS)
     base_cut = int((src.iou.mean(0) + pseudo.iou.mean(0)).argmax())
 
-    def area_cut(hist: np.ndarray, n: int) -> np.ndarray:
-        """``hist`` [draws, bins] pooled over n pictures: the edge whose marked share is closest to ``area``."""
+    def area_cut(hist: np.ndarray, n: int, share: float = area) -> np.ndarray:
+        """``hist`` [draws, bins] pooled over n pictures: the edge whose marked share is closest to ``share``."""
         above = hist[:, ::-1].cumsum(1)[:, ::-1][:, 1:] / (n * PIXELS)
-        return np.abs(above - area).argmin(1)
+        return np.abs(above - share).argmin(1)
+
+    # how much the whole-set cut depends on the assumed forged area
+    for factor in (0.5, 0.75, 1.5, 2.0):
+        for split in ("valid", "test"):
+            cells = {g: sets[f"{split}/{g}"] for g in GENERATORS}
+            real_alarm = (sets[f"{split}/real"].area > 0.01).mean(0)
+            j = {g: int(area_cut(c.total.sum(0)[None], c.n, factor * area)[0]) for g, c in cells.items()}
+            result.setdefault(f"k=900 area, assumed area x{factor:g}", {})[split] = {
+                "cells": {g: cells[g].iou[:, j[g]] for g in GENERATORS},
+                "alarm": float(np.mean([real_alarm[j[g]] for g in GENERATORS]))}
 
     kshot = {"area": area_cut, "pooled otsu": lambda hist, n: otsu(hist)}
     for split in ("valid", "test"):
@@ -239,14 +256,22 @@ def evaluate_model(data: dict, tag: str, rng: np.random.Generator) -> dict:
             "alarm": float(np.mean([real_alarm[best[g]] for g in GENERATORS]))}
         result.setdefault("ceiling: one cut per picture", {})[split] = {
             "cells": {g: cells[g].iou.max(1) for g in GENERATORS}, "alarm": float("nan")}
+    # can the picture's peak separate each generator's pictures from authentic ones?
+    ranking = {}
+    for g in GENERATORS:
+        x, r = sets[f"test/{g}"].quantile(0.995), np.sort(sets["test/real"].quantile(0.995))
+        ranking[g] = float((np.searchsorted(r, x, "left") + np.searchsorted(r, x, "right")).mean() / (2 * len(r)))
     constant = {(split, g): sets[f"{split}/{g}"].iou.mean(0) for split in ("valid", "test") for g in GENERATORS}
-    return {"rules": result, "chosen": chosen, "curves": constant}
+    return {"rules": result, "chosen": chosen, "curves": constant, "ranking": ranking}
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dumps", nargs="+")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--area", type=float, default=0.1827,
+                    help="mean forged area of the training pictures (600 drawn as in score_runs.py; same for all "
+                         "generators); the dumps hold no training pictures")
     args = ap.parse_args()
 
     runs: dict = {}  # (seed index, tag) -> evaluation
@@ -254,7 +279,7 @@ def main() -> None:
         with np.load(path) as f:
             data = {k: f[k] for k in f.files}
         for tag in sorted({k.split("|")[0] for k in data} - {"zero"}):
-            runs[seed, tag] = evaluate_model(data, tag, np.random.default_rng(seed))
+            runs[seed, tag] = evaluate_model(data, tag, np.random.default_rng(seed), args.area)
             print(f"evaluated dump {seed} {tag}: {json.dumps(runs[seed, tag]['chosen'])}", flush=True)
 
     seeds = range(len(args.dumps))
@@ -301,7 +326,7 @@ def main() -> None:
             return {g: np.mean([runs[seed, f"{s}_{method}"]["rules"][name]["test"]["cells"][g]
                                 for seed in seeds for s in GENERATORS if s != g], 0) for g in GENERATORS}
 
-        refs = {r: per_picture(r) for r in ("fixed 0.5", "tuned on source + pseudo")}
+        refs = {r: per_picture(r) for r in ("fixed 0.5", "tuned on source + pseudo", "k=900 area")}
         draws = {g: rng.integers(0, len(v), (2000, len(v))) for g, v in refs["fixed 0.5"].items()}
         for name in runs[0, f"ldm_{method}"]["rules"]:
             value = per_picture(name)
@@ -312,6 +337,12 @@ def main() -> None:
                 out[f"{method}|{name}"][f"minus {ref}"] = [float(100 * diff.mean()), float(100 * lo), float(100 * hi)]
                 line += f"  vs {ref}: {100 * diff.mean():+5.1f} [{100 * lo:+5.1f},{100 * hi:+5.1f}]"
             print(line)
+
+        for kind, keep in (("same", True), ("unseen", False)):
+            value = np.mean([runs[seed, f"{s}_{method}"]["ranking"][g] for seed in seeds for s in GENERATORS
+                             for g in GENERATORS if (g == s) == keep])
+            out[f"{method}|picture AUROC against authentic, {kind}"] = float(value)
+            print(f"{method} picture-level AUROC (peak), {kind}-generator fakes against authentic faces: {value:.3f}")
 
         # leave-target-out constant
         per_seed = {sp: [] for sp in ("valid", "test")}
