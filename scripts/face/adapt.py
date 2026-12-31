@@ -8,6 +8,8 @@ Trains on one generator exactly as ``probe.py`` does (same warm start, data, sch
 ``--dsu P``       Uncertainty-modelled feature statistics (Li et al., ICLR 2022) on the first half of the blocks.
 ``--selfblend P`` with probability P a training item is a real face with one region locally degraded and pasted
                   back; the region is the target. Uses no generator.
+``--erase P``     per image with probability P, remove the running fake-minus-authentic token direction.
+``--dilute P``    per image with probability P, mix forged tokens with authentic ones of the same picture (label kept).
 ``--reals P``     control for ``--selfblend``: the real face as it is, with an empty target.
 
 After training, the weights are also scored blended toward the warm start (``--alphas``; 1 = the trained model)::
@@ -86,6 +88,174 @@ def attach_dsu(model: nn.Module, p: float) -> None:
 
     for block in model.backbone.blocks[: len(model.backbone.blocks) // 2]:
         block.register_forward_hook(hook)
+
+
+class Eraser:
+    """Dominant-cue erasure: with probability ``p`` per image, remove from each tapped token map its component along
+    the running inside-minus-outside mean direction, so the decoder and LoRA must also carry other evidence.
+    Training only; ``random_dir`` erases a fixed random direction instead (control)."""
+
+    def __init__(self, model: nn.Module, p: float, random_dir: bool = False, k: int = 0) -> None:
+        """``k > 0``: erase the top ``k`` directions of recent per-image differences instead of their mean."""
+        self.p, self.random_dir, self.k, self.mask = p, random_dir, k, None
+        self.directions = [None] * len(model.laterals)
+        self.buffers = [[] for _ in model.laterals]
+        self.calls = [0] * len(model.laterals)
+        for i, lateral in enumerate(model.laterals):
+            lateral.register_forward_pre_hook(self.hook(i, lateral))
+
+    def hook(self, i: int, lateral: nn.Module):
+        def pre(module, args):
+            if not lateral.training or self.mask is None:
+                return None
+            x = args[0].float()
+            b, c, h, w = x.shape
+            m = F.adaptive_avg_pool2d(self.mask, (h, w))
+            with torch.no_grad():
+                if self.random_dir:
+                    if self.directions[i] is None:
+                        g = torch.Generator().manual_seed(100 + i)
+                        self.directions[i] = torch.randn(c, generator=g).to(x.device)
+                elif self.k:
+                    n_in, n_out = m.sum((2, 3)), (1 - m).sum((2, 3))
+                    usable = ((n_in >= 1) & (n_out >= 1))[:, 0]
+                    d = (x * m).sum((2, 3)) / n_in.clamp(min=1) - (x * (1 - m)).sum((2, 3)) / n_out.clamp(min=1)
+                    self.buffers[i] = (self.buffers[i] + list(F.normalize(d[usable], dim=1).cpu()))[-256:]
+                    self.calls[i] += 1
+                    if len(self.buffers[i]) >= 4 * self.k and (self.directions[i] is None or self.calls[i] % 20 == 0):
+                        # on CPU: the T4 image lacks CUDA kernels for some solvers
+                        v = torch.linalg.svd(torch.stack(self.buffers[i]), full_matrices=False).Vh[: self.k]
+                        self.directions[i] = v.to(x.device)
+                elif m.sum() > 1:
+                    d = (x * m).sum((0, 2, 3)) / m.sum() - (x * (1 - m)).sum((0, 2, 3)) / (1 - m).sum().clamp(min=1)
+                    old = self.directions[i]
+                    self.directions[i] = d if old is None else 0.95 * old + 0.05 * d
+                if self.directions[i] is None:
+                    return None
+                u = self.directions[i]
+                u = u if u.dim() == 2 else F.normalize(u, dim=0)[None]  # [k, c], orthonormal rows
+                chosen = (torch.rand(b, 1, 1, 1, device=x.device) < self.p).float()
+            x = x - chosen * torch.einsum("bkhw,kc->bchw", torch.einsum("bchw,kc->bkhw", x, u), u)
+            return (x.to(args[0].dtype),)
+
+        return pre
+
+
+def attach_channel_drop(model: nn.Module, p: float) -> None:
+    """Control for erasure: drop whole feature channels of the tapped token maps (training only)."""
+    for lateral in model.laterals:
+        lateral.register_forward_pre_hook(
+            lambda module, args: (F.dropout2d(args[0].float(), p).to(args[0].dtype),) if module.training else None)
+
+
+class Diluter:
+    """Evidence dilution: with probability ``p`` per image, every forged token is mixed with a random authentic token
+    of the same picture (share ``1 - lambda``, lambda uniform in [``low``, 1]) and keeps the label "forged", so weak
+    evidence must still be called. The same positions and lambda are used in all tapped layers. Training only."""
+
+    def __init__(self, model: nn.Module, p: float, low: float) -> None:
+        self.p, self.low, self.mask, self.plan = p, low, None, None
+        for lateral in model.laterals:
+            lateral.register_forward_pre_hook(self.hook)
+
+    def new_batch(self, mask: torch.Tensor) -> None:
+        self.mask, self.plan = mask, None
+
+    def hook(self, module, args):
+        if not module.training or self.mask is None:
+            return None
+        x = args[0].float()
+        b, c, h, w = x.shape
+        forged = F.adaptive_avg_pool2d(self.mask, (h, w)).flatten(1) > 0.5
+        if self.plan is None:
+            authentic = (F.adaptive_avg_pool2d(self.mask, (h, w)).flatten(1) == 0).float()
+            enough = authentic.sum(1) >= 1
+            authentic[~enough] = 1
+            donor = torch.multinomial(authentic, h * w, replacement=True)
+            lam = self.low + (1 - self.low) * torch.rand(b, device=x.device)
+            lam = torch.where((torch.rand(b, device=x.device) < self.p) & enough, lam, torch.ones_like(lam))
+            self.plan = donor, lam
+        donor, lam = self.plan
+        flat = x.flatten(2)
+        other = flat.gather(2, donor[:, None].expand(b, c, h * w))
+        mixed = lam[:, None, None] * flat + (1 - lam[:, None, None]) * other
+        return (torch.where(forged[:, None], mixed, flat).view(b, c, h, w).to(args[0].dtype),)
+
+
+def otsu(logits: torch.Tensor, bins: int = 256) -> torch.Tensor:
+    """Otsu's cut per row of ``logits`` (clipped to [-12, 12])."""
+    x = logits.clamp(-12, 12)
+    index = ((x + 12) / 24 * (bins - 1)).round().long()
+    hist = torch.zeros(len(x), bins, device=x.device).scatter_add_(1, index, torch.ones_like(x))
+    levels = torch.linspace(-12, 12, bins, device=x.device)
+    weight = hist.cumsum(1)
+    mass = (hist * levels).cumsum(1)
+    rest = weight[:, -1:] - weight
+    between = weight * rest * (mass / weight.clamp(min=1) - (mass[:, -1:] - mass) / rest.clamp(min=1)) ** 2
+    return levels[between.argmax(1)][:, None]
+
+
+def pixel_auroc(score: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+    """Per-image AUROC; NaN when a class is absent."""
+    rank = torch.empty_like(score)
+    rank.scatter_(1, score.argsort(1), torch.arange(1, score.shape[1] + 1, device=score.device,
+                                                    dtype=score.dtype).expand_as(score))
+    n = gt.sum(1).float()
+    m = gt.shape[1] - n
+    return ((rank * gt).sum(1) - n * (n + 1) / 2) / (n * m)
+
+
+@torch.inference_mode()
+def predict_logits(model, rows: list, size: int, gt_size: int, batch: int, workers: int):
+    """Logits [n, gt_size^2] (half, CPU) and truth."""
+    model.eval()
+    model.input_size = size
+    logits, truth = [], []
+    for x, y, _ in DataLoader(probe.Test(rows, size, gt_size), batch_size=batch, num_workers=workers):
+        with torch.autocast("cuda", dtype=probe.amp_dtype()):
+            out = model(x.cuda(non_blocking=True))
+        out = F.interpolate(out.float(), size=(gt_size, gt_size), mode="bilinear", align_corners=False)
+        logits.append(out.flatten(1).half().cpu())
+        truth.append(y.flatten(1))
+    return torch.cat(logits), torch.cat(truth)
+
+
+def calibrated(model, rows: list, size: int, gt_size: int, batch: int, workers: int, area: float) -> dict:
+    return score_logits(*predict_logits(model, rows, size, gt_size, batch, workers), area, batch)
+
+
+@torch.inference_mode()
+def score_logits(logits: torch.Tensor, truth: torch.Tensor, area: float, batch: int = 32) -> dict:
+    """Threshold-free ranking (``auc``) and IoU under cuts that need no target labels, next to the fixed 0.5.
+
+    ``otsu``: Otsu's cut on each picture's logits. ``mid``: halfway between the picture's median and 99th percentile
+    logit. ``area_image``: each picture marks the training generator's mean forged share. ``area_set``: one cut for
+    the whole unlabeled set such that the mean marked share equals it. ``best``: ceiling, uses the truth."""
+
+    def iou(pred, gt):
+        union = (pred | gt).sum(1)
+        return torch.where(union > 0, (pred & gt).sum(1) / union.clamp(min=1), torch.ones(len(pred), device=pred.device))
+
+    values = {k: [] for k in ("auc", "fixed", "otsu", "mid", "area_image", "best")}
+    keep = max(1, int(round(area * logits.shape[1])))
+    for i in range(0, len(logits), batch):
+        z, y = logits[i:i + batch].cuda().float(), truth[i:i + batch].cuda()
+        values["auc"].append(pixel_auroc(z, y))
+        values["fixed"].append(iou(z > 0, y))
+        values["otsu"].append(iou(z > otsu(z), y))
+        ordered = z.sort(1).values
+        middle = 0.5 * (ordered[:, z.shape[1] // 2] + ordered[:, int(0.99 * z.shape[1])])
+        values["mid"].append(iou(z > middle[:, None], y))
+        values["area_image"].append(iou(z >= z.topk(keep, dim=1).values[:, -1:], y))
+        cuts = (-7.0, -5.0, -4.0, -3.0, -2.2, -1.4, -0.85, -0.4, 0.0, 0.4, 0.85, 1.4, 2.2, 3.0)
+        values["best"].append(torch.stack([iou(z > t, y) for t in cuts], 1).amax(1))
+    out = {k: float(torch.cat(v).nanmean()) for k, v in values.items()}
+    sample = logits.flatten()[:: max(1, logits.numel() // 4_000_000)].float()
+    cut = float(torch.quantile(sample, 1 - area))
+    out["area_set"] = float(torch.cat([iou(logits[i:i + batch].cuda().float() > cut, truth[i:i + batch].cuda())
+                                       for i in range(0, len(logits), batch)]).mean())
+    out["set_cut"] = 1 / (1 + math.exp(-cut))
+    return out
 
 
 # --------------------------------------------------------------------------- pseudo-fakes
@@ -172,6 +342,14 @@ def main() -> None:
     ap.add_argument("--out", default="/content/out")
     ap.add_argument("--relative", action="store_true")
     ap.add_argument("--dsu", type=float, default=0.0)
+    ap.add_argument("--erase", type=float, default=0.0, help="dominant-cue erasure probability")
+    ap.add_argument("--erase-k", type=int, default=0, help="erase the top K difference directions, not the mean one")
+    ap.add_argument("--channel-drop", type=float, default=0.0, help="control: drop token channels at this rate")
+    ap.add_argument("--dilute", type=float, default=0.0, help="evidence dilution probability")
+    ap.add_argument("--dilute-low", type=float, default=0.3, help="smallest share of a forged token kept")
+    ap.add_argument("--pos-weight", type=float, default=1.5)
+    ap.add_argument("--calib", action="store_true", help="also score label-free cuts on the final model")
+    ap.add_argument("--erase-random", action="store_true", help="control: erase a fixed random direction")
     ap.add_argument("--selfblend", type=float, default=0.0)
     ap.add_argument("--reals", type=float, default=0.0)
     ap.add_argument("--steps", type=int, default=900)
@@ -201,6 +379,10 @@ def main() -> None:
         attach_relative(model)
     if args.dsu:
         attach_dsu(model, args.dsu)
+    eraser = Eraser(model, args.erase, args.erase_random, args.erase_k) if args.erase else None
+    if args.channel_drop:
+        attach_channel_drop(model, args.channel_drop)
+    diluter = Diluter(model, args.dilute, args.dilute_low) if args.dilute else None
     model.cuda()
 
     pool = probe.load_rows(args.root, f"dolos:train:celebahq/{args.source}")
@@ -259,9 +441,13 @@ def main() -> None:
     model.train()
     model.input_size = None
     for step, (x, y) in enumerate(loader, 1):
+        if eraser:
+            eraser.mask = y.cuda(non_blocking=True)
+        if diluter:
+            diluter.new_batch(y.cuda(non_blocking=True))
         with torch.autocast("cuda", dtype=dtype):
             logits = model(x.cuda(non_blocking=True))
-        loss = loss_fn(logits, y.cuda(non_blocking=True), pos_weight=1.5)
+        loss = loss_fn(logits, y.cuda(non_blocking=True), pos_weight=args.pos_weight)
         opt.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
@@ -293,6 +479,17 @@ def main() -> None:
         for split in args.splits:
             evaluate(split, f"step{args.steps}_a{alpha:g}")
     np.savez_compressed(os.path.join(folder, "per_image.npz"), **arrays)
+    if args.calib:
+        sample = random.Random(5).sample(pool, min(600, len(pool)))
+        area = float(np.mean([np.asarray(probe.open_pair(r)[1].resize((args.gt_size,) * 2)).mean() / 255 for r in sample]))
+        result["calib"] = {"source_area": area}
+        for split in args.splits:
+            result["calib"][split] = {gen: calibrated(model, splits[split, gen], args.size, args.gt_size, args.eval_batch,
+                                                      args.workers, area) for gen in GENERATORS}
+            for gen, cell in result["calib"][split].items():
+                print(f"CALIB {args.run} {split} {gen} " + " ".join(f"{k}={v:.4f}" for k, v in cell.items()), flush=True)
+        with open(os.path.join(folder, "result.json"), "w") as f:
+            json.dump(result, f, indent=1)
     if args.save:
         blend(params, anchor, ema, names, args.alphas[-1])
         state = {k: v.cpu() for k, v in getattr(model, "slim_state_dict", model.state_dict)().items()}
