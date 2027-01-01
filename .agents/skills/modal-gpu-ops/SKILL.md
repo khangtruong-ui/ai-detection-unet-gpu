@@ -40,6 +40,8 @@ SID_HOURS=0.2 modal run --detach $S --ref <branch> --cmd "python -c 'import torc
 SID_GPU=L4 SID_HOURS=3 nohup modal run --detach $S --ref <branch> \
   --cmd "sid-train --config <yaml> --hf-repo KhangTruong/<exp> --push-to-hub" > /tmp/modal_job.log 2>&1 &
 ```
+- `SID_GPU=none` is a CPU container (about $0.32/h with the defaults) **without** the Hugging Face secret, for the
+  test suite and CPU analysis of public data: see `testing-and-pr-workflow`.
 - The script prints the worst-case cost and refuses a run that would leave under $1 of credit. It is a
   pre-flight check only: it does not see other running apps, and billing can lag.
 - `SID_HOURS` is the function timeout (max 24 h; Modal's own default is only 5 min).

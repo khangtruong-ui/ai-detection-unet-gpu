@@ -17,6 +17,14 @@ Use this runbook for everyday software engineering tasks in `ai-detection-unet-g
 Push the branch, clone it on the runtime, install there, run `pytest` there. On the VM, stop at static checks
 (`python -m py_compile <files>`), and report tests you could not run remotely as not run.
 
+The shortest route is a Modal CPU container (free credit, no GPU quota; push the branch first):
+```bash
+SID_GPU=none SID_HOURS=1 modal run .agents/skills/modal-gpu-ops/scripts/modal_job.py --ref <branch> \
+  --cmd "pytest -n 4 -q -o addopts='' --timeout=240 2>&1 | tail -150"
+```
+`scripts/ci/tests.yml` does the same on GitHub Actions once someone with a `workflow`-scoped token moves it to
+`.github/workflows/`.
+
 - **Expected Runtime**: Many test files in `tests/` load real or heavy PyTorch pipelines and **commonly take 4–5 minutes each**.
 - **Built-in Per-Test Timeout**: `pyproject.toml` sets `pytest-timeout` defaults:
   ```toml
