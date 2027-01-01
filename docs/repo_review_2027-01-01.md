@@ -30,7 +30,12 @@ import, 27 skipped.** Causes:
 | `test_all_experiment_configs_validity` | allowed a fixed list of dataset names and batch sizes that 19+ configs had outgrown; behind that, building every model takes 366 s on CPU against its own 240 s limit | checking invariants; a 1500 s limit (all experiment models do build) |
 | hidden behind the collection errors: 2 more | a path hard-coded to `/workspace/ai-detection-unet-gpu`; the same stale download count | relative path; as above |
 
-@@VERIFY@@
+**After the fixes:** a full run gave 896 passed, 2 failed, 30 skipped (16 minutes). The 2 were process-list tests
+that picked up another test's live child process; they are isolated now and pass with such a process running. The
+full suite was not run again after that last change.
+
+Still slow on CPU: the config test (about 8 minutes inside the parallel run), `test_quantization_fp16_bf16`
+(6 minutes) and the deep debug-diagnostics test (3.5 minutes, close to the 240 s limit).
 
 ## 2. Unedited pictures
 
