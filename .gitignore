@@ -89,4 +89,6 @@ CLAUDE.md
 !.claude/
 !.claude/skills
 !.agents/**
+!.github/
+!.github/**
 .agents/**/__pycache__/
