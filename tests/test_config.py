@@ -66,7 +66,7 @@ def test_test_configs_loading():
     assert quick_cfg.model.aux_classifier is False
 
 
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(1500)  # builds every experiment model; the large FOCAL ViTs are slow on CPU
 def test_all_experiment_configs_validity():
     import glob
     import torch
