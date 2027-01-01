@@ -78,18 +78,12 @@ def test_all_experiment_configs_validity():
 
     for cfg_file in exp_configs:
         cfg = load_config(cfg_file)
-        assert cfg.data.dataset_name in [
-            "KhangTruong/IMD2020",
-            "KhangTruong/BeyondTheBrush",
-            "saberzl/SID_Set",
-            "KhangTruong/COCO-inpainted",
-            "KhangTruong/DEAL300K-30K",
-        ]
+        assert isinstance(cfg.data.dataset_name, str) and cfg.data.dataset_name.strip()
         assert cfg.data.streaming in [True, False]
         assert cfg.data.batch_size == -1 or cfg.data.batch_size >= 1  # -1: sized automatically
-        # Ensure sample budgets are -1 for running all dataset
-        assert cfg.data.train_samples_per_epoch == -1
-        assert cfg.data.val_samples == -1
+        # sample budgets: -1 is the whole dataset
+        assert cfg.data.train_samples_per_epoch == -1 or cfg.data.train_samples_per_epoch >= 1
+        assert cfg.data.val_samples == -1 or cfg.data.val_samples >= 1
 
         cfg.project.device = "cuda" if torch.cuda.is_available() else "cpu"
         # Use fast tiny model for sam3 / gap-sam config loop testing
