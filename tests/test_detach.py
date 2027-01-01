@@ -10,6 +10,15 @@ from sid_unet.cache.cli import parse_args as cache_parse_args, cli_main as cache
 from sid_unet.cache.manager import AsyncHubUploader, DatasetCacheManager
 
 
+@pytest.fixture(autouse=True)
+def _no_inherited_detach_switches(monkeypatch):
+    """A runtime may export these (the Modal launcher sets the first). With one set, the "detaches" tests
+    run the real job in the foreground instead: a training or caching run that lasts many minutes."""
+    monkeypatch.delenv("SID_UNET_NO_DETACH", raising=False)
+    monkeypatch.delenv("SID_UNET_FOREGROUND", raising=False)
+    monkeypatch.delenv("SID_UNET_DETACHED", raising=False)
+
+
 def test_parse_args_detach_defaults(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["sid-train", "--config", "configs/default.yaml"])
     args = parse_args()
