@@ -33,6 +33,13 @@ from sid_unet.tui import (
 )
 
 
+@pytest.fixture
+def no_live_processes():
+    """The registry also lists whatever sid processes the machine is running, such as another test's child."""
+    with patch("sid_unet.kill.find_unet_processes", return_value=[]):
+        yield
+
+
 def test_process_record_lifecycle():
     """Verify ProcessRecord dataclass properties, serialization, and duration calculations."""
     rec = ProcessRecord(
@@ -312,7 +319,7 @@ def test_read_process_logs_tqdm_carriage_returns(tmp_path):
     assert collapse_line_carriage_returns(line_raw) == "Final Step"
 
 
-def test_tui_keyboard_navigation_and_actions(tmp_path):
+def test_tui_keyboard_navigation_and_actions(tmp_path, no_live_processes):
     """Unit test SIDTerminalUI logic without requiring an interactive tty."""
     reg = ProcessRegistry(str(tmp_path))
     reg.register_process(
@@ -361,7 +368,7 @@ def test_tui_keyboard_navigation_and_actions(tmp_path):
         assert ui.should_exit is True
 
 
-def test_cli_main_commands(tmp_path, capsys):
+def test_cli_main_commands(tmp_path, capsys, no_live_processes):
     """Verify headless CLI options: --list, --status, --clear-history."""
     reg = ProcessRegistry(str(tmp_path))
     reg.register_process(
