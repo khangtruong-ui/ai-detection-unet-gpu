@@ -4,12 +4,14 @@ This document provides repository context, operating rules, workflows, and hardw
 
 > **Workspace Skills**: Detailed step-by-step runbooks live under `.agents/skills/`:
 > - `.agents/skills/research-experiment/SKILL.md` — Autonomous research loop, time-budgeting (5–10h), learnability probes, Hugging Face checkpoint repo creation & sync, cross-eval, PR reporting, and delayed cloud instance shutdown (Colab / Kaggle).
+> - `.agents/skills/gpu-sourcing/SKILL.md` — **Before any GPU job**: which source to use (free quota first), how to check it, and what needs the owner's approval.
+> - `.agents/skills/modal-gpu-ops/SKILL.md` — Run jobs on Modal inside the free monthly credit (cost-checked launcher, logs, volume, spend).
 > - `.agents/skills/gpu-ops-and-debugging/SKILL.md` — Kaggle/Colab GPU setup (`nvidia-smi` fix), monitoring & fixing erratic 0%/100% GPU utilization, multi-GPU DDP/DataParallel, and precision gotchas.
 > - `.agents/skills/research-brainstorm/SKILL.md` — When a research path stalls: diagnose where the error is, propose varied directions with kill tests, open a docs-only draft PR.
 > - `.agents/skills/novelty-hunting/SKILL.md` — Improve metrics with a *new* idea: novelty scale, diagnosis-driven idea generators, prior-art gate, and kill tests that isolate the new part from the boring baseline.
 > - `.agents/skills/testing-and-pr-workflow/SKILL.md` — Long-running test management (4–5 min/test, timeouts, hang triage), PR reuse policy, adding dependencies, and owner-owned vs. third-party upstream bug handling.
 > - `.agents/skills/model-and-dataflow-dev/SKILL.md` — Integrating models from papers and modifying dataset/data-flow pipelines.
-> - `.agents/skills/session-start-sync/SKILL.md` — **Run first every session**: pull outdated `main`, check out the open PR, keep skills shared between agents (`scripts/sync.sh`).
+> - `.agents/skills/session-start-sync/SKILL.md` — **Run first every session**: update `main`, list open PRs, choose the branch for the task, keep skills shared between agents (`scripts/sync.sh`).
 > - `.agents/skills/controller-machine-guard/SKILL.md` — The host VM is for coding only: what may run on it, plus disk/RAM and remote quotas; `scripts/status.sh`.
 > - `.agents/skills/colab-gpu-ops/SKILL.md` — Drive Colab GPU runtimes with the `colab` CLI (login, run, usage, stop).
 > - `.agents/skills/kaggle-ops/SKILL.md` — Kaggle quota, kernels on GPU, datasets and models via the `kaggle` CLI.
@@ -31,11 +33,11 @@ This document provides repository context, operating rules, workflows, and hardw
 
 The owner's agent sessions run on a **small GCP VM that is for coding only, not for execution** (about 2 GB RAM, 2 vCPUs, 15 GB disk, no swap, no GPU). This rule overrides any instruction below or in a skill to run, test or analyse something "locally".
 
-- **On the VM**: read and edit code; `git` / `gh`; drive Colab, Kaggle and Hugging Face from their CLIs; download small files (logs, JSON metrics, reports); static checks such as `python -m py_compile` and `bash -n`.
+- **On the VM**: read and edit code; `git` / `gh`; drive Colab, Kaggle, Modal and Hugging Face from their CLIs; download small files (logs, JSON metrics, reports); static checks such as `python -m py_compile` and `bash -n`.
 - **Not on the VM**, not even on CPU: installing `torch` or this project, `pytest`, `sid-*` training, inference or evaluation, analysis of cached probability maps, dataset or checkpoint downloads.
-- **Run those on a Colab or Kaggle runtime.** A CPU-only runtime is enough for CPU work, so do not spend GPU quota on it. If no runtime is available, say the step was not run; do not fall back to the VM.
+- **Run those on a remote runtime** (Colab, Kaggle or Modal). A CPU-only runtime is enough for CPU work, so do not spend GPU quota on it. If no runtime is available, say the step was not run; do not fall back to the VM.
 - **Two different machines to release**:
-  - A *remote runtime* (Colab, Kaggle, Vast.ai): release it once its jobs finish and the results are saved. Section 5 "Delayed Instance Shutdown" is about these only.
+  - A *remote runtime* (Colab, Kaggle, Modal, Vast.ai): release it once its jobs finish and the results are saved. Section 5 "Delayed Instance Shutdown" is about these only.
   - The *host VM*: powering it off follows the owner's user-level instruction on that machine, not this repo. When the owner says "don't shut down the instance", they mean this VM; still release the remote runtimes.
 
 Somewhere else (your own clone on a larger machine, or inside a Colab/Kaggle runtime), these limits do not apply.
@@ -69,7 +71,7 @@ Agents on this repository commonly handle:
 ## 3. Common Sub-Tasks & Engineering Standards
 
 ### Pull Requests & Branch Hygiene
-- Work on a dedicated branch (`feat/...`, `fix/...`, `research/...`, `docs/...`) unless the user explicitly asks to push directly to `main`.
+- **Choose the branch to start the plan** from the task: an open PR's branch if the task continues it, otherwise a new `feat/...`, `fix/...`, `research/...` or `docs/...` branch (off `main`, or off an unmerged branch it builds on). Commit to `main` only if the user asks (`session-start-sync`).
 - **Reuse existing PRs**: Before opening a new PR, always check whether the current branch already has an open PR (`gh pr list --head "$(git branch --show-current)"` or `gh pr view`). **If a PR already exists for the current branch, push to that branch and update the existing PR instead of opening a duplicate.**
 - Keep PR descriptions thorough: include root cause or motivation, architecture/data changes, exact commands run, test results, metric tables (baseline vs. new), Hugging Face checkpoint repo links (when applicable), and any upstream bug reports.
 - Never commit large temporary outputs, checkpoints (`*.pt`, `*.pth`), logs, or ad-hoc root-level JSON dumps to Git (use Hugging Face Hub for checkpoints).
@@ -146,6 +148,8 @@ See `.agents/skills/research-experiment/SKILL.md` for the full runbook.
 ---
 
 ## 6. Software, GPU & Hardware Operations
+
+**Where the GPU comes from**: stay inside free or already-paid credit; anything that can create a new charge needs the owner's approval (`.agents/skills/gpu-sourcing/SKILL.md`).
 
 See `.agents/skills/gpu-ops-and-debugging/SKILL.md` for the full runbook. Key checks:
 

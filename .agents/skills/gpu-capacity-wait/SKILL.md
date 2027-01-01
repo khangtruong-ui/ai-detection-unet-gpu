@@ -46,6 +46,8 @@ exit 4                                             # still full: report, or try 
 few minutes. **Do not push again while it is queued** (each push is another run). Read the output
 of `kernels push`: errors such as a session limit are printed there.
 
+**Modal** rarely needs this loop: if the free credit allows, run there instead (`gpu-sourcing`).
+
 While waiting, do work that needs no GPU: tests, docs, the PR draft, analysis scripts.
 
 ## 3. Make the session heavy enough to be worth the wait
