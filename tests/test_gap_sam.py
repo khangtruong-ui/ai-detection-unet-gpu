@@ -346,7 +346,7 @@ def test_gap_sam_checkpoint_save_and_load(device):
 
 def test_gap_sam_yaml_configs():
     """Verify all YAML configs in configs/experiments/gap_sam parse cleanly."""
-    configs_dir = "/workspace/ai-detection-unet-gpu/configs/experiments/gap_sam"
+    configs_dir = os.path.join(os.path.dirname(__file__), "..", "configs", "experiments", "gap_sam")
     assert os.path.isdir(configs_dir), f"Directory {configs_dir} does not exist"
 
     expected_files = [
