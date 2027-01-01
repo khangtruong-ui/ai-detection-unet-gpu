@@ -1251,6 +1251,8 @@ def evaluate_checkpoint_on_config(
                 f"AUROC: {ds_v.get('auroc', 0.0):.4f} | "
                 f"PixelAcc: {ds_v.get('pixel_acc', 0.0):.4f} | "
                 f"Samples: {int(ds_v.get('samples', ds_v.get('count', 0)))}"
+                + (f" | authentic flagged: {ds_v['authentic_flagged_rate']:.1%}"
+                   if "authentic_flagged_rate" in ds_v else "")
             )
 
     overall_metrics = {
@@ -1593,6 +1595,8 @@ def run_cross_evaluation(
                 f"F1: {m.get('f1', 0.0):.4f} | "
                 f"AUROC: {m.get('auroc', 0.0):.4f} | "
                 f"PixelAcc: {m.get('pixel_acc', 0.0):.4f}"
+                + (f" | authentic flagged: {m['authentic_flagged_rate']:.1%} of {m['authentic_images']:.0f}"
+                   if "authentic_flagged_rate" in m else "")
             )
 
     # 1. Generate neighbor reports for each checkpoint folder

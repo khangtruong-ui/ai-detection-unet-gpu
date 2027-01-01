@@ -474,3 +474,34 @@ def test_precomputed_auroc_matches_score_masks_and_skips_recomputation(monkeypat
 
 
 
+
+
+def test_tracker_reports_false_alarms_on_authentic_images():
+    target = torch.zeros(4, 1, 20, 20)
+    target[0, 0, :10] = 1  # the one edited image
+    pred = torch.zeros(4, 1, 20, 20)
+    pred[0, 0, :10] = 1
+    pred[2, 0, 0, 0] = 1  # authentic, 0.25 % marked: a region, but under the flag area
+    pred[3, 0, :2] = 1  # authentic, 10 % marked: flagged
+
+    tracker = SegmentationMetricTracker(filter_zero_positive=True)
+    tracker.update(pred[:2], target[:2], is_logit=False, datasets=["a", "a"])
+    tracker.update(pred[2:], target[2:], is_logit=False, datasets=["a", "b"])
+    overall, _ = tracker.compute()
+
+    assert overall["iou"] == pytest.approx(1.0)  # the headline still averages edited images only
+    assert overall["authentic_images"] == 3
+    assert overall["authentic_flagged_rate"] == pytest.approx(1 / 3)
+    assert overall["authentic_any_region_rate"] == pytest.approx(2 / 3)
+    assert overall["authentic_marked_area"] == pytest.approx((0 + 0.0025 + 0.1) / 3)
+    per_dataset = tracker.compute_per_dataset()
+    assert per_dataset["a"]["authentic_flagged_rate"] == 0.0
+    assert per_dataset["b"]["authentic_flagged_rate"] == 1.0
+
+
+def test_tracker_omits_authentic_rates_without_authentic_images():
+    tracker = SegmentationMetricTracker()
+    mask = torch.ones(1, 1, 4, 4)
+    tracker.update(mask, mask, is_logit=False)
+    overall, _ = tracker.compute()
+    assert "authentic_flagged_rate" not in overall

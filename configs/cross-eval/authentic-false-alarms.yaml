@@ -1,0 +1,45 @@
+# How often does a model mark something on an unedited picture? 27,534 authentic pictures with all-black masks
+# from the MVSS-v1 families and others (`dataset` column). Read `authentic_flagged_rate` (more than 1 % of the
+# area marked) and `authentic_any_region_rate`; IoU here only says how often the mask is exactly empty.
+#   sid-cross-eval --cross-configs configs/cross-eval/authentic-false-alarms.yaml --samples-per-dataset 120 \
+#       --model-configs configs/experiments/routed/focal_dinov3.yaml --no-detach
+project:
+  name: "eval_authentic_false_alarms"
+  device: "auto"
+  output_dir: "outputs/cross_eval_results"
+
+data:
+  dataset_name: "KhangTruong/Tampered-Images-Combined-Dataset-Real"
+  streaming: false
+  image_size: [512, 512]
+  batch_size: -1
+  num_workers: -1
+  pin_memory: false
+  eval_split: "cross_test"
+  test_split: "cross_test"
+  test_samples: -1
+
+model:
+  name: "unet"
+  in_channels: 3
+  out_channels: 1
+  features: [64, 128, 256, 512]
+  bilinear: true
+  dropout: 0.0
+  aux_classifier: false
+  num_classes: 3
+
+loss:
+  mask_loss_type: "combined"
+  bce_weight: 0.5
+  dice_weight: 0.5
+  aux_loss_type: "cross_entropy"
+  aux_weight: 0.2
+
+post_processing:
+  enabled: true
+  min_area: 64
+  fill_holes: true
+  max_hole_size: 256
+  morphology: "open_close"
+  morph_kernel_size: 3

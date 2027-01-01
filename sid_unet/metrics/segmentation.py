@@ -13,7 +13,11 @@ from sklearn.metrics import roc_auc_score
 
 from scipy.stats import rankdata
 
+#: an authentic image counts as flagged when more than this share of its area is marked
+AUTHENTIC_FLAG_AREA = 0.01
+
 __all__ = [
+    "AUTHENTIC_FLAG_AREA",
     "compute_binary_auroc",
     "compute_binary_auroc_batch",
     "compute_binary_metrics",
@@ -397,12 +401,17 @@ def compute_binary_metrics_batch(
         "specificity": specificity,
         "num_positive_pixels": num_pos,
         "has_positive": has_pos,
+        "pred_area": (tp + fp) / max(total_pixels, 1.0),
     }
 
 
 class SegmentationMetricTracker:
     """Accumulates and computes dataset-wide aggregated and per-label segmentation metrics including F1 and AUROC.
     
+    Images without any ground-truth positive pixel (authentic pictures) are also summarised on their own,
+    whatever ``filter_zero_positive`` says: ``authentic_flagged_rate`` (share with more than
+    ``AUTHENTIC_FLAG_AREA`` of the area marked), ``authentic_any_region_rate`` and ``authentic_marked_area``.
+
     Args:
         threshold (float): Probability threshold for binarizing predictions (default: 0.5).
         filter_zero_positive (bool): When True, filters out images with zero ground-truth positive pixels
@@ -430,6 +439,19 @@ class SegmentationMetricTracker:
             "precision_pos_sum": 0.0, "recall_pos_sum": 0.0,
             "_var_all": OnlineVarianceTracker(all_keys),
             "_var_pos": OnlineVarianceTracker(pos_keys),
+        }
+
+    @staticmethod
+    def _authentic_rates(areas: Sequence[float]) -> Dict[str, float]:
+        """False-alarm summary of the predicted area shares of authentic images; empty if there are none."""
+        if not areas:
+            return {}
+        a = np.asarray(areas, dtype=np.float64)
+        return {
+            "authentic_images": float(a.size),
+            "authentic_flagged_rate": float((a > AUTHENTIC_FLAG_AREA).mean()),
+            "authentic_any_region_rate": float((a > 0).mean()),
+            "authentic_marked_area": float(a.mean()),
         }
 
     @staticmethod
@@ -522,6 +544,8 @@ class SegmentationMetricTracker:
             2: self._new_subgroup_stat(),
         }
         self.per_dataset_stats: Dict[str, Dict[str, Any]] = {}
+        self._authentic_areas: List[float] = []
+        self._authentic_areas_by_dataset: Dict[str, List[float]] = {}
 
     def update(
         self,
@@ -574,6 +598,16 @@ class SegmentationMetricTracker:
 
         has_pos = batch_metrics["has_positive"]
         num_pos = int(has_pos.sum().item())
+
+        if num_pos < b:
+            authentic = ~has_pos
+            areas = batch_metrics["pred_area"][authentic].detach().cpu().tolist()
+            self._authentic_areas.extend(areas)
+            if datasets is not None:
+                rows = authentic.nonzero(as_tuple=False).flatten().detach().cpu().tolist()
+                for i, area in zip(rows, areas):
+                    if i < len(datasets) and datasets[i] is not None and str(datasets[i]).strip():
+                        self._authentic_areas_by_dataset.setdefault(str(datasets[i]).strip(), []).append(area)
 
         self.total_samples += b
         self.positive_samples += num_pos
@@ -722,6 +756,7 @@ class SegmentationMetricTracker:
                 use_positive_primary=use_pos_ds,
             )
             attach_ci_fields(ds_m, ds_ci, confidence_level=self.confidence_level)
+            ds_m.update(self._authentic_rates(self._authentic_areas_by_dataset.get(ds_name, [])))
 
             per_dataset[ds_name] = ds_m
 
@@ -787,6 +822,7 @@ class SegmentationMetricTracker:
             use_positive_primary=use_pos_overall,
         )
         attach_ci_fields(overall, overall_ci, confidence_level=self.confidence_level)
+        overall.update(self._authentic_rates(self._authentic_areas))
 
         per_label = {}
         for lbl, stats in self.per_label_stats.items():
