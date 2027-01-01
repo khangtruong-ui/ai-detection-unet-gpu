@@ -122,7 +122,10 @@ def test_download_hf_checkpoint_mock():
             assert res["repo_id"] == "KhangTruong/sid-unet"
             assert res["filename"] == "checkpoint_latest.pt"
             assert res["source"] == "huggingface_repo"
-            mock_download.assert_called_once()
+            # the checkpoint first; after it only the optional forensic-memory sidecars
+            fetched = [c.kwargs["filename"] for c in mock_download.call_args_list]
+            assert fetched[0] == "checkpoint_latest.pt"
+            assert all("forensic_memory" in name for name in fetched[1:])
 
 
 def test_inspect_checkpoint():

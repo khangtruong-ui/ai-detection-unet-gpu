@@ -74,7 +74,10 @@ def job(cmd: str, ref: str) -> None:
     os.makedirs("/data/outputs", exist_ok=True)
     if not os.path.lexists("/repo/outputs"):
         os.symlink("/data/outputs", "/repo/outputs")
-    if not CPU_ONLY:
+    if CPU_ONLY:
+        # HF_HOME is on the shared volume, where an earlier job may have left a token file
+        os.environ["HF_TOKEN_PATH"] = "/nonexistent"
+    else:
         sh("nvidia-smi --query-gpu=name,memory.total --format=csv")
     try:
         sh(cmd)
