@@ -23,6 +23,9 @@ if command -v colab >/dev/null; then
   [ -n "$out" ] && echo "$out" || echo "colab: not logged in (human step: run '! colab sessions' and paste the code)"
 else echo "colab not installed"; fi
 
+hr "Modal (this month; free credit \$30, charged past it)"
+if command -v modal >/dev/null; then timeout 30 modal billing summary </dev/null 2>&1 | head -12; else echo "modal not installed"; fi
+
 if [ "$1" = "--clean" ]; then
   hr "Cleaning (safe caches only)"
   command -v uv >/dev/null && uv cache clean 2>&1 | tail -1

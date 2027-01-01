@@ -91,7 +91,7 @@ Check whether a PR already exists for the current branch (`gh pr list --head "$(
 
 ## 6. Graceful Delayed Instance Shutdown (Cloud GPU Sessions)
 
-This section is about the **remote** runtime. The host VM you are coding on is a different machine (AGENTS.md §0).
+This section is about the **remote** runtime. Modal jobs release their GPU when the function ends, so there check `modal container list` instead (`modal-gpu-ops`). The host VM you are coding on is a different machine (AGENTS.md §0).
 
 When finishing an autonomous cloud GPU research session that requires shutting down the compute instance:
 

@@ -13,7 +13,7 @@ Use this runbook for everyday software engineering tasks in `ai-detection-unet-g
 
 ## 1. Running Tests & Handling Long/Hanging Tests
 
-**Where**: on a Colab or Kaggle runtime (CPU-only is fine for CPU tests), never on the host VM (AGENTS.md §0).
+**Where**: on a Colab or Kaggle runtime (CPU-only is fine for CPU tests) or on Modal, never on the host VM (AGENTS.md §0).
 Push the branch, clone it on the runtime, install there, run `pytest` there. On the VM, stop at static checks
 (`python -m py_compile <files>`), and report tests you could not run remotely as not run.
 
@@ -73,7 +73,7 @@ Examples: `khangtruong-ui/nn-toolbox`, `khangtruong-ui/parquet-dataset-loader`, 
 
 ## 5. Opening or Updating Pull Requests
 
-Always check for an existing PR on the current branch **before** creating a new one:
+Choose the branch from the task first (`session-start-sync`). Then check for an existing PR on that branch **before** creating a new one:
 
 ```bash
 CURRENT_BRANCH="$(git branch --show-current)"
