@@ -5,7 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 2026-12-21
+## [Unreleased] - 2027-01-01
+
+### Added
+- False alarms on unedited pictures in every evaluation (`authentic_flagged_rate`, `authentic_any_region_rate`, `authentic_marked_area`) and `configs/cross-eval/authentic-false-alarms.yaml`.
+- `scripts/audit_mix.py`: what a `train_specialist.py` data mix actually puts in a batch.
+- `SID_GPU=none` CPU mode in the Modal launcher, and a CI workflow template (`scripts/ci/tests.yml`).
+- `docs/repo_review_2027-01-01.md`.
+
+### Fixed
+- Tests that failed on a clean install or started real training jobs; `opencv-python-headless` declared for `sam3-distil`.
+
+## 2026-12-21
 
 ### Added
 - **FOCAL v5 diverse tamper-mix adaptation (`scripts/build_focal_mix.py`, `sid_unet/training/trainer.py`, `sid_unet/train.py`, `sid_unet/models/focal.py`, `configs/experiments/focal/focal_v5_mix_*.yaml`, `docs/focal_v5_diverse_mix_adaptation.md`)**
