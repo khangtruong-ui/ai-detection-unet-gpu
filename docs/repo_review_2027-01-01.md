@@ -103,7 +103,7 @@ edit; the authentic evaluation set holds pictures from the benchmark's families,
 
 ## 5. Not checked
 
-* No model was run on the authentic set, so there is no new false-alarm number. @@SMOKE@@
+* No model was run on the authentic set, so there is no new false-alarm number. The config was only run with a tiny random model on 42 pictures, to check the pipeline.
 * The GitHub Actions workflow has never run.
 * The proper fix for the `sam3` import is upstream: [sam3-distil PR 1](https://github.com/khangtruong-ui/sam3-distil/pull/1) declares
   OpenCV and `psutil` (a clean-environment import fails on its `main` and works on that branch; its own tests were
