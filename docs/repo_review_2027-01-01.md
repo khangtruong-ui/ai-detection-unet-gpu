@@ -105,5 +105,7 @@ edit; the authentic evaluation set holds pictures from the benchmark's families,
 
 * No model was run on the authentic set, so there is no new false-alarm number. @@SMOKE@@
 * The GitHub Actions workflow has never run.
-* `sam3-distil` itself is unchanged; declaring the dependency there is the proper fix.
+* The proper fix for the `sam3` import is upstream: [sam3-distil PR 1](https://github.com/khangtruong-ui/sam3-distil/pull/1) declares
+  OpenCV and `psutil` (a clean-environment import fails on its `main` and works on that branch; its own tests were
+  not run).
 * The review read the evaluation, routing and data-mix code, not the whole package.
