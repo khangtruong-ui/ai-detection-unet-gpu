@@ -66,9 +66,13 @@ def prepare(packs: str, weights: str | None) -> list:
     os.makedirs(PACK, exist_ok=True)
     if weights:  # first: the links expire
         with open(weights) as f:
-            for rel, url in json.load(f).items():
-                download(url, os.path.join(RUNS, rel))
-        log("fetched runs", len(glob.glob(f"{RUNS}/*/trainable.pt")))
+            links = json.load(f)
+        for rel, url in links.items():
+            download(url, os.path.join(RUNS, rel))
+        missing = [rel for rel in links if not os.path.exists(os.path.join(RUNS, rel))]
+        if missing:  # stop before any GPU time is spent: push again with fresh links
+            raise SystemExit(f"{len(missing)} of {len(links)} weight files not fetched (links expired?)")
+        log("fetched runs", len(links))
     for name, repo in REPOS.items():
         if not os.path.exists(f"{EXT}/{name}"):
             sh(f"git clone -q --depth 1 {repo} {EXT}/{name}", check=False)
