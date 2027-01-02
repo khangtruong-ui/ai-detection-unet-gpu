@@ -1,8 +1,8 @@
 #!/usr/bin/env python
-"""Run the whole cross-evaluation on a two-GPU Kaggle runtime: unpack, fetch other work's weights, dump every
-(group, set), build the tables (``cross_report.py``). Re-running skips finished dumps.
+"""One part of the cross-evaluation on a two-GPU Kaggle runtime: unpack, fetch other work's weights, dump every
+(group, set) of the part. Re-running skips finished dumps; ``cross_report.py`` then builds the tables on a CPU.
 
-    python scripts/face/cross_run.py --packs /kaggle/input --out /kaggle/working [--smoke]
+    python scripts/face/cross_run.py --part ours42|ours43|ours44|others|ddl --packs /kaggle/input --out /kaggle/working
 
 Inputs under ``--packs``: the ``<set>.tar`` files of ``cross_pack.py`` and every ``trainable.pt`` of the attached
 runs. ``--weights urls.json`` (``{"<run>/trainable.pt": url}``) fetches further runs, e.g. through short-lived links
@@ -36,6 +36,7 @@ DOLOS_TEST = [f"test/{g}" for g in (*GENERATORS, "real")]
 DOLOS_VALID = [f"valid/{g}" for g in (*GENERATORS, "real", "pseudo")]
 CROSS = ["cocoglide", "autosplice", "openforensics", "mmtt", "mvss", "realmix"]
 N_DDL = 1500
+SEEDS = (42, 43, 44)
 start = time.time()
 
 
@@ -95,9 +96,11 @@ def prepare(packs: str, weights: str | None) -> list:
     return [d for d in (packs, RUNS) if os.path.isdir(d)]
 
 
-def fetch_ddl(state: dict) -> None:
+def fetch_ddl() -> bool:
     """Stream the DDL-I test archive (licence: stays on this runtime) and keep a seeded sample."""
+    log("fetching DDL-I")
     try:
+        os.makedirs(TMP, exist_ok=True)
         with open(f"{TMP}/ddl_prep.log", "w") as out:
             subprocess.run([sys.executable, f"{HERE}/prep_data.py", "ddl", "--root", f"{TMP}/ddl_full"], check=True,
                            stdout=out, stderr=subprocess.STDOUT)
@@ -107,11 +110,21 @@ def fetch_ddl(state: dict) -> None:
         os.makedirs(f"{PACK}/ddl", exist_ok=True)
         with open(f"{PACK}/ddl/index.jsonl", "w") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
-        state["ddl"] = True
         log("DDL-I ready:", len(rows))
+        return True
     except Exception as error:
         log("DDL-I failed:", error)
         sh(f"tail -20 {TMP}/ddl_prep.log", check=False)
+        return False
+
+
+def heartbeat(out: str) -> None:
+    """Every five minutes: memory, GPUs and the last line of the newest logs, so a dead kernel leaves a trace."""
+    while True:
+        time.sleep(300)
+        subprocess.run("free -m | sed -n 2p; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader; "
+                       f"ls -t {out}/logs/*.log {TMP}/ddl_prep.log 2>/dev/null | head -3 | xargs -r -n1 tail -n1",
+                       shell=True)
 
 
 def run_jobs(jobs: list, out: str, runs: list, args) -> None:
@@ -122,18 +135,19 @@ def run_jobs(jobs: list, out: str, runs: list, args) -> None:
     def worker(gpu: int) -> None:
         while True:
             try:
-                group, seed, label, sets = todo.get_nowait()
+                group, seed, sets = todo.get_nowait()
             except queue.Empty:
                 return
             sets = [s for s in sets if os.path.exists(os.path.join(PACK, s if "/" not in s else "dolos", "index.jsonl"))]
             if not sets:
                 continue
-            name = f"{group}_s{seed}_{label}"
+            name = f"{group}_s{seed}_{sets[0].replace('/', '-')}"
             cmd = [sys.executable, f"{HERE}/cross_dump.py", "--pack", PACK, "--ext", EXT, "--out", f"{out}/dumps",
                    "--group", group, "--seed", str(seed), "--sets", *sets, "--runs", *runs,
                    "--deadline", str(start + args.hours * 3600), "--limit", str(8 if args.smoke else 0)]
             if group == "trufor":
                 cmd += ["--workers", "4"]
+            log(f"gpu{gpu} start {name}: {' '.join(sets)}")
             t = time.time()
             with open(f"{out}/logs/{name}.log", "w") as f:
                 code = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT,
@@ -151,46 +165,39 @@ def run_jobs(jobs: list, out: str, runs: list, args) -> None:
         thread.join()
 
 
+def plan(part: str) -> list:
+    """(group, seed, sets) jobs of one part. Parts are separate kernels, so that a lost one costs little."""
+    others = ("declip", "patches", "pscc", "trufor")
+    if part == "others":
+        return [(g, 42, DOLOS_TEST) for g in others] + [(g, 42, CROSS) for g in others]
+    if part == "ddl":
+        return [(g, s, ["ddl"]) for g, s in [*(("ours", s) for s in SEEDS), *((g, 42) for g in others)]]
+    seed = int(part.removeprefix("ours"))
+    chunks = [CROSS[:3], CROSS[3:], DOLOS_TEST[:2], DOLOS_TEST[2:4], DOLOS_TEST[4:] + DOLOS_VALID[:2], DOLOS_VALID[2:]]
+    return [("ours", seed, sets) for sets in chunks]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--part", required=True, choices=["others", "ddl", *(f"ours{s}" for s in SEEDS)])
     ap.add_argument("--packs", default="/kaggle/input")
     ap.add_argument("--out", default="/kaggle/working")
     ap.add_argument("--weights", default=None)
-    ap.add_argument("--smoke", action="store_true", help="8 pictures per set, seed 42, no DDL-I")
-    ap.add_argument("--no-tables", action="store_true", help="stop after the dumps: build tables on a free CPU")
+    ap.add_argument("--smoke", action="store_true", help="8 pictures per set")
     ap.add_argument("--hours", type=float, default=10.5, help="no new set is started after this")
     ap.add_argument("--gpus", type=int, default=2)
     args = ap.parse_args()
     os.makedirs(f"{args.out}/logs", exist_ok=True)
     os.makedirs(f"{args.out}/dumps", exist_ok=True)
     runs = prepare(args.packs, args.weights)
-    sh(f"df -h /tmp; du -sh {TMP}/*", check=False)
-    state: dict = {}
-    ddl = None
-    if not args.smoke:
-        ddl = threading.Thread(target=fetch_ddl, args=(state,))
-        ddl.start()
-
-    seeds = [42] if args.smoke else [42, 43, 44]
-    others = [(g, 42) for g in ("declip", "patches", "pscc", "trufor")]
-    everything = [("ours", s) for s in seeds]
-    jobs = [(g, s, "dolos", DOLOS_TEST) for g, s in [everything[0], *others]]
-    jobs += [(g, s, "valid", DOLOS_VALID) for g, s in everything[:1]]
-    jobs += [(g, s, "dolos", DOLOS_TEST) for g, s in everything[1:]]
-    jobs += [(g, s, "cross", CROSS) for g, s in [*others, *everything]]
-    jobs += [(g, s, "valid", DOLOS_VALID) for g, s in everything[1:]]
-    run_jobs(jobs, args.out, runs, args)
-    if ddl:
-        ddl.join()
-        if state.get("ddl"):
-            run_jobs([(g, s, "ddl", ["ddl"]) for g, s in [*others, *everything]], args.out, runs, args)
-
-    area = f"{PACK}/dolos/source_area.json"
-    shutil.copy(area, f"{args.out}/source_area.json")
-    if not args.no_tables:
-        sh(f"{sys.executable} {HERE}/cross_report.py {args.out}/dumps --area {area} --out {args.out}/tables", check=False)
+    sh(f"df -h /tmp; du -sh {TMP}/*; free -g", check=False)
+    threading.Thread(target=heartbeat, args=(args.out,), daemon=True).start()
+    if args.part == "ddl" and not fetch_ddl():
+        raise SystemExit("DDL-I not fetched")
+    run_jobs(plan(args.part), args.out, runs, args)
+    shutil.copy(f"{PACK}/dolos/source_area.json", f"{args.out}/source_area.json")
     n = len(glob.glob(f"{args.out}/dumps/*.npz"))
-    log(f"CROSS_DONE {n} dumps")
+    log(f"CROSS_DONE {args.part}: {n} dumps")
 
 
 if __name__ == "__main__":
