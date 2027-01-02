@@ -1,7 +1,12 @@
-"""Run one shell command on a Modal GPU, with this repo checked out at a git ref.
+"""Run one shell command on a Modal GPU or CPU, with this repo checked out at a git ref.
 
     SID_GPU=T4 SID_HOURS=1 modal run --detach .agents/skills/modal-gpu-ops/scripts/modal_job.py \
         --cmd "sid-train --config ... --hf-repo KhangTruong/<exp> --push-to-hub" --ref <pushed-branch>
+
+    SID_GPU=none SID_HOURS=1 modal run .agents/skills/modal-gpu-ops/scripts/modal_job.py \\
+        --cmd "pytest -n 4 -q -o addopts='' --timeout=240" --ref <pushed-branch>
+
+``SID_GPU=none`` is a CPU container with no Hugging Face secret (for tests and CPU analysis of public data).
 
 Env (read on the launching machine): SID_GPU (T4), SID_HOURS (1, max 24), SID_CPU (4 physical
 cores), SID_MEM_GIB (16), SID_CREDIT (30, monthly free credit in USD).
@@ -16,6 +21,7 @@ import modal
 
 REPO = "https://github.com/khangtruong-ui/ai-detection-unet-gpu"
 GPU = os.environ.get("SID_GPU", "T4")
+CPU_ONLY = GPU.lower() == "none"
 HOURS = float(os.environ.get("SID_HOURS", "1"))
 CORES = float(os.environ.get("SID_CPU", "4"))
 MEM_GIB = int(os.environ.get("SID_MEM_GIB", "16"))
@@ -37,6 +43,8 @@ image = (
     )
     .env(
         {
+            # the container imports this file again, so it must see the same choice as the launcher
+            "SID_GPU": GPU,
             "HF_HOME": "/data/cache/huggingface",
             # sid-train / sid-cross-eval detach by default, which would end the container early.
             "SID_UNET_NO_DETACH": "1",
@@ -47,12 +55,12 @@ image = (
 
 @app.function(
     image=image,
-    gpu=GPU,
+    gpu=None if CPU_ONLY else GPU,
     cpu=CORES,
     memory=MEM_GIB * 1024,
     timeout=int(HOURS * 3600),
     retries=0,
-    secrets=[modal.Secret.from_name("huggingface")],
+    secrets=[] if CPU_ONLY else [modal.Secret.from_name("huggingface")],
     volumes={"/data": volume},
 )
 def job(cmd: str, ref: str) -> None:
@@ -66,7 +74,11 @@ def job(cmd: str, ref: str) -> None:
     os.makedirs("/data/outputs", exist_ok=True)
     if not os.path.lexists("/repo/outputs"):
         os.symlink("/data/outputs", "/repo/outputs")
-    sh("nvidia-smi --query-gpu=name,memory.total --format=csv")
+    if CPU_ONLY:
+        # HF_HOME is on the shared volume, where an earlier job may have left a token file
+        os.environ["HF_TOKEN_PATH"] = "/nonexistent"
+    else:
+        sh("nvidia-smi --query-gpu=name,memory.total --format=csv")
     try:
         sh(cmd)
     finally:
@@ -82,14 +94,12 @@ def _modal_json(*args: str) -> dict:
 def main(cmd: str, ref: str = "main") -> None:
     name, _, count = GPU.partition(":")
     key = RATE_KEYS.get(name.rstrip("!+").upper())
-    if key is None:
+    if key is None and not CPU_ONLY:
         raise SystemExit(f"unknown GPU '{GPU}': add it to RATE_KEYS so its cost can be checked")
     rates = _modal_json("billing", "rates")
-    hourly = (
-        int(count or 1) * float(rates[f"gpu_hour_cost_{key}"])
-        + CORES * float(rates["cpu_hour_cost"])
-        + MEM_GIB * float(rates["mem_gib_hour_cost"])
-    )
+    hourly = CORES * float(rates["cpu_hour_cost"]) + MEM_GIB * float(rates["mem_gib_hour_cost"])
+    if not CPU_ONLY:
+        hourly += int(count or 1) * float(rates[f"gpu_hour_cost_{key}"])
     used = float(_modal_json("billing", "summary")["metered_cost"])
     left = float(os.environ.get("SID_CREDIT", "30")) - used
     worst = hourly * HOURS

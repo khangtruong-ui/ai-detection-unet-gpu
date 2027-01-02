@@ -117,9 +117,23 @@ def has_positive_rows(path: str) -> bool:
                for v in batch.column("mask").to_pylist())
 
 
+def pick_shards(src: Dict) -> List[str]:
+    """Repository paths of the evenly spaced shards one source uses (training shards and the held-out one)."""
+    from huggingface_hub import HfApi
+
+    files = sorted(f for f in HfApi().list_repo_files(src["repo"], repo_type="dataset")
+                   if fnmatch.fnmatch(f, src["pattern"]))
+    if src.get("key_prefix"):
+        files = filter_by_key(src["repo"], files, src["key_prefix"])
+    if len(files) < 2:
+        raise RuntimeError(f"{src['name']}: {src['pattern']} matched {len(files)} files in {src['repo']}")
+    n = min(int(src["shards"]) + 1, len(files))
+    return [files[int(i * (len(files) - 1) / max(1, n - 1))] for i in range(n)]
+
+
 def fetch_source(src: Dict, root: str) -> Dict:
     """Download evenly spaced shards of one source; one shard with tampered rows is held out."""
-    from huggingface_hub import HfApi, hf_hub_download
+    from huggingface_hub import hf_hub_download
 
     os.makedirs(root, exist_ok=True)
     cache = os.path.join(root, f"_split_{src['name']}.json")
@@ -129,16 +143,8 @@ def fetch_source(src: Dict, root: str) -> Dict:
             saved = json.load(f)
         if saved["key"] == key:
             return {**src, "train_files": saved["train_files"], "val_file": saved["val_file"]}
-    files = sorted(f for f in HfApi().list_repo_files(src["repo"], repo_type="dataset")
-                   if fnmatch.fnmatch(f, src["pattern"]))
-    if src.get("key_prefix"):
-        files = filter_by_key(src["repo"], files, src["key_prefix"])
-    if len(files) < 2:
-        raise RuntimeError(f"{src['name']}: {src['pattern']} matched {len(files)} files in {src['repo']}")
-    n = min(int(src["shards"]) + 1, len(files))
-    picked = [files[int(i * (len(files) - 1) / max(1, n - 1))] for i in range(n)]
     local = [hf_hub_download(src["repo"], f, repo_type="dataset",
-                             local_dir=os.path.join(root, src["repo"].split("/")[-1])) for f in picked]
+                             local_dir=os.path.join(root, src["repo"].split("/")[-1])) for f in pick_shards(src)]
     held = next((p for p in reversed(local) if has_positive_rows(p)), local[-1])
     train = [p for p in local if p != held]
     with open(cache, "w") as f:

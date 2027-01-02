@@ -325,6 +325,7 @@ def test_noise_rag_end_to_end_forward_and_loss():
             os.remove(db_path)
 
 
+@pytest.mark.timeout(900)  # about 5.5 minutes on a 4-core CPU runtime
 def test_quantization_fp16_bf16():
     """Verify model forward pass under native mixed precision (torch.amp.autocast)."""
     model = NoiseRAGPrototypeV1(

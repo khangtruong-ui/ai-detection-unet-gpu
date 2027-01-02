@@ -200,7 +200,10 @@ def test_sam3_distil_from_pretrained_and_hf_resolution(device):
         with patch("huggingface_hub.hf_hub_download", return_value=fake_ckpt) as mock_hf:
             res_hf = resolve_sam3_distil_checkpoint("Simon7108528/EfficientSAM3:efficientsam3_ft/efficientsam3_tinyvit.pt")
             assert res_hf == fake_ckpt
-            mock_hf.assert_called_once()
+            # the checkpoint first; after it only the optional forensic-memory sidecars
+            fetched = [c.kwargs["filename"] for c in mock_hf.call_args_list]
+            assert fetched[0] == "efficientsam3_ft/efficientsam3_tinyvit.pt"
+            assert all("forensic_memory" in name for name in fetched[1:])
 
     # 3. from_pretrained classmethod and sid_unet.from_pretrained
     with tempfile.TemporaryDirectory() as tmpdir:

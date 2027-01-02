@@ -287,7 +287,12 @@ def test_checkpoint_manager_tied_hf_checkpointing(mock_push, mock_verify):
 
 
 def test_verify_hf_repo_checkpointable_live_testing_model():
-    """Live verification against KhangTruong/Testing-model playground repo using environment HF_TOKEN."""
+    """Live verification against KhangTruong/Testing-model playground repo using environment HF_TOKEN.
+
+    Opt-in: it needs a token with write access to the owner's repository and the network.
+    """
+    if not os.environ.get("SID_LIVE_HF_TESTS"):
+        pytest.skip("set SID_LIVE_HF_TESTS=1 (and a write token) to run against the live Hub")
     ok, err = verify_hf_repo_checkpointable("KhangTruong/Testing-model", raise_on_error=False)
     assert ok is True, f"Live verification failed: {err}"
 
