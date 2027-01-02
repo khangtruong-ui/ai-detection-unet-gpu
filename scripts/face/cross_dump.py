@@ -196,7 +196,17 @@ def declip(args):
     shim.packaging = packaging
     sys.modules["pkg_resources"] = shim
     sys.path.insert(0, os.path.join(args.ext, "DeCLIP"))
+    from models.clip import clip
     from models.clip_models import CLIPModelLocalisation
+
+    load_once, cache = clip.load, {}
+
+    def shared_load(name, **kwargs):  # the CLIP backbones are frozen: one copy serves all eight decoders
+        if name not in cache:
+            cache[name] = load_once(name, **kwargs)
+        return cache[name]
+
+    clip.load = shared_load
 
     models = {}
     for family, arch, folder, stem in (
@@ -227,10 +237,10 @@ def declip(args):
 
 
 def patches(args):
-    import torchvision.models.alexnet as alexnet
-    import torchvision.models.resnet as resnet
+    import torchvision.models  # noqa: F401  (its `alexnet` attribute is the builder, not the module)
 
-    for module in (alexnet, resnet):  # removed from torchvision; the Dolos code only imports the name
+    for name in ("alexnet", "resnet"):  # removed from torchvision; the Dolos code only imports the name
+        module = sys.modules[f"torchvision.models.{name}"]
         if not hasattr(module, "model_urls"):
             module.model_urls = {}
     sys.path.insert(0, os.path.join(args.ext, "dolos"))
@@ -251,6 +261,7 @@ def patches(args):
 
 
 def pscc(args):
+    np.int = int  # removed in numpy 1.24; their code still uses it
     sys.path.insert(0, os.path.join(args.ext, "PSCC-Net"))
     os.chdir(os.path.join(args.ext, "PSCC-Net"))
     from models.NLCDetection import NLCDetection
