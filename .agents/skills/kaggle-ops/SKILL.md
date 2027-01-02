@@ -48,3 +48,11 @@ Prefer **HF Hub** for checkpoints (repo policy) and Kaggle datasets only as read
 - Check `kaggle quota` and controller disk (`controller-machine-guard`) first. Never download multi-GB data locally.
 - Kaggle kernels cannot be stopped from the CLI reliably; use short `-t` timeouts and in-script exit, then `kaggle kernels status`.
 - Cloud-session shutdown at end of research: AGENTS.md §5 (`kaggle-ssh-blocker --stop` after `sleep 60`).
+
+## Field notes (2 Jan 2027)
+- A T4 x2 kernel ended after about 80 minutes with status `ERROR`, `failureMessage` null, no traceback, and
+  `kernels files` listed **nothing**: every finished result was lost. Cause unknown. Split long work into parts
+  of about 2 h, one kernel each, and print a heartbeat (free memory, GPU use, last log line) every few minutes.
+- A running kernel's log streams with `kaggle kernels logs <ref> -f`; without `-f` it is empty until the end.
+- GPU kernels waited 0 to 60+ minutes in the queue. Never put anything that expires (signed links) in a queued
+  GPU kernel: fetch it in a CPU kernel (starts at once) and attach that output through `kernel_sources`.
