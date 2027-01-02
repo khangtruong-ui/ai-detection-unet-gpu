@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """Run the whole cross-evaluation on a two-GPU Kaggle runtime: unpack, fetch other work's weights, dump every
-(group, set), build the tables. Re-running skips finished dumps.
+(group, set), build the tables (``cross_report.py``). Re-running skips finished dumps.
 
     python scripts/face/cross_run.py --packs /kaggle/input --out /kaggle/working [--smoke]
 
@@ -157,6 +157,7 @@ def main() -> None:
     ap.add_argument("--out", default="/kaggle/working")
     ap.add_argument("--weights", default=None)
     ap.add_argument("--smoke", action="store_true", help="8 pictures per set, seed 42, no DDL-I")
+    ap.add_argument("--no-tables", action="store_true", help="stop after the dumps: build tables on a free CPU")
     ap.add_argument("--hours", type=float, default=10.5, help="no new set is started after this")
     ap.add_argument("--gpus", type=int, default=2)
     args = ap.parse_args()
@@ -186,14 +187,8 @@ def main() -> None:
 
     area = f"{PACK}/dolos/source_area.json"
     shutil.copy(area, f"{args.out}/source_area.json")
-    sh(f"{sys.executable} {HERE}/cross_tables.py {args.out}/dumps --area {area} --out {args.out}/tables", check=False)
-    dumps = sorted(glob.glob(f"{args.out}/tables/dump_s*.npz"))
-    if dumps and not args.smoke:
-        with open(area) as f:
-            mean = sum(json.load(f).values()) / 4
-        sh(f"{sys.executable} {HERE}/calib_analyze.py {' '.join(dumps)} --area {mean:.4f} "
-           f"--out {args.out}/tables/calib.json > {args.out}/tables/calib.txt", check=False)
-        sh(f"rm {args.out}/tables/dump_s*.npz", check=False)  # rebuilt from dumps/ when needed
+    if not args.no_tables:
+        sh(f"{sys.executable} {HERE}/cross_report.py {args.out}/dumps --area {area} --out {args.out}/tables", check=False)
     n = len(glob.glob(f"{args.out}/dumps/*.npz"))
     log(f"CROSS_DONE {n} dumps")
 

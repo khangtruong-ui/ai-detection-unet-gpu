@@ -227,9 +227,13 @@ def declip(args):
             print(f"loaded {family} {src}: {len(missing)} backbone keys from CLIP", flush=True)
 
     def forward(x, name):
-        out = {}
+        out, features = {}, {}  # one backbone pass per family, then each decoder (as their forward, split)
         for tag, model in models.items():
-            prob = torch.sigmoid(model(x).float())
+            family = tag.split("_")[1]
+            if family not in features:
+                f = model.feature_extraction(x)
+                features[family] = model._feature_map_transform(f[1:]) if family == "vit" else f
+            prob = torch.sigmoid(model.fc(features[family]).float())
             out[tag] = {"z": to_logit(to_grid(prob.view(len(x), 1, GT, GT)))}
         return out
 
