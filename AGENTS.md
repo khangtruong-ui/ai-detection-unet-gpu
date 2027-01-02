@@ -5,6 +5,7 @@ This document provides repository context, operating rules, workflows, and hardw
 > **Workspace Skills**: Detailed step-by-step runbooks live under `.agents/skills/`:
 > - `.agents/skills/research-experiment/SKILL.md` — Autonomous research loop, time-budgeting (5–10h), learnability probes, Hugging Face checkpoint repo creation & sync, cross-eval, PR reporting, and delayed cloud instance shutdown (Colab / Kaggle).
 > - `.agents/skills/gpu-sourcing/SKILL.md` — **Before any GPU job**: which source to use (free quota first), how to check it, and what needs the owner's approval.
+> - `.agents/skills/resource-negotiation/SKILL.md` — Other sessions active: agree who uses how much Modal credit, Kaggle hours and Colab units before spending them.
 > - `.agents/skills/modal-gpu-ops/SKILL.md` — Run jobs on Modal inside the free monthly credit (cost-checked launcher, logs, volume, spend).
 > - `.agents/skills/gpu-ops-and-debugging/SKILL.md` — Kaggle/Colab GPU setup (`nvidia-smi` fix), monitoring & fixing erratic 0%/100% GPU utilization, multi-GPU DDP/DataParallel, and precision gotchas.
 > - `.agents/skills/research-brainstorm/SKILL.md` — When a research path stalls: diagnose where the error is, propose varied directions with kill tests, open a docs-only draft PR.
@@ -149,7 +150,7 @@ See `.agents/skills/research-experiment/SKILL.md` for the full runbook.
 
 ## 6. Software, GPU & Hardware Operations
 
-**Where the GPU comes from**: stay inside free or already-paid credit; anything that can create a new charge needs the owner's approval (`.agents/skills/gpu-sourcing/SKILL.md`).
+**Where the GPU comes from**: stay inside free or already-paid credit; anything that can create a new charge needs the owner's approval (`.agents/skills/gpu-sourcing/SKILL.md`). Quotas are shared with other active sessions: agree a split first (`.agents/skills/resource-negotiation/SKILL.md`).
 
 See `.agents/skills/gpu-ops-and-debugging/SKILL.md` for the full runbook. Key checks:
 

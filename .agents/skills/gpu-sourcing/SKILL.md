@@ -36,7 +36,11 @@ All three quotas at once: `.agents/skills/controller-machine-guard/scripts/statu
 Faster GPUs cost more per hour: take the smallest one with enough memory, and measure img/s in a short probe
 before assuming a bigger one is cheaper per run.
 
+Where credit is paid by the second (Modal), follow "Spend as little as the job allows" in `modal-gpu-ops`:
+prepare data for free first, request little CPU and memory, keep little on volumes.
+
 ## Before every launch
+- Other sessions active: the quotas are shared, so agree who uses what first (`resource-negotiation`).
 - Estimate hours from a measured rate, and check the remaining quota on the chosen source against it.
 - Leave a margin: about 10 % of Kaggle hours, $1 of Modal credit (the launcher enforces it).
 - Record in the PR which source was used and roughly what it consumed.
