@@ -189,6 +189,12 @@ def ours(args):
 
 
 def declip(args):
+    import packaging
+    import packaging.version
+
+    shim = types.ModuleType("pkg_resources")  # their CLIP copy imports `pkg_resources.packaging`, gone in setuptools 70
+    shim.packaging = packaging
+    sys.modules["pkg_resources"] = shim
     sys.path.insert(0, os.path.join(args.ext, "DeCLIP"))
     from models.clip_models import CLIPModelLocalisation
 
