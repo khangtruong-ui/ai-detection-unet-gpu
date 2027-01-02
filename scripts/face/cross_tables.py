@@ -39,7 +39,7 @@ METHODS = [
 ]
 SETS = [("openforensics", "OpenForensics"), ("mmtt", "MMTT"), ("ddl", "DDL-I"), ("mvss", "MVSS-v1 sample"),
         ("autosplice", "AutoSplice"), ("cocoglide", "CocoGlide")]
-AUTHENTIC = [("test/real", "CelebA-HQ real"), ("openforensics", "OpenForensics real"), ("ddl", "DDL-I real"),
+AUTHENTIC = [("test/real", "CelebA-HQ real"), ("ddl", "DDL-I real"),
              ("cocoglide", "CocoGlide real"), ("realmix", "Combined-Real")]
 PUBLISHED_MEANS = [  # DeCLIP (arXiv 2409.08849) Table 2: retrained on each Dolos generator
     ("Xception patch classifier, linear", 69.3, 20.4), ("Xception patch classifier, conv-20", 70.4, 12.6),
@@ -105,7 +105,7 @@ def summary(per: dict, pooled, fake: np.ndarray, domain: np.ndarray) -> dict:
         groups = sorted(set(domain[fake]) - {""})
         if len(groups) > 1:
             out["domains"] = {g: float(per["iou"][fake & (domain == g)].mean()) for g in groups}
-    if (~fake).any():
+    if (~fake).sum() >= 50:  # OpenForensics' sample holds only 3 authentic pictures: no rate from those
         out["alarm"] = float(per["alarm"][~fake].mean())
     return out
 
