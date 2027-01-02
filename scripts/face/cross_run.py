@@ -118,13 +118,31 @@ def fetch_ddl() -> bool:
         return False
 
 
+def memory_available() -> int:
+    """MiB of host memory still available."""
+    with open("/proc/meminfo") as f:
+        return next(int(line.split()[1]) for line in f if line.startswith("MemAvailable")) // 1024
+
+
 def heartbeat(out: str) -> None:
-    """Every five minutes: memory, GPUs and the last line of the newest logs, so a dead kernel leaves a trace."""
+    """Watch host memory every 5 s (an out-of-memory kill leaves no traceback and no output) and report every
+    5 minutes: the lowest available memory, the GPUs and the last line of the newest logs."""
+    lowest, last, warned = memory_available(), time.time(), 0.0
+    top = "ps -eo rss,pid,args --sort=-rss | head -6 | cut -c1-160"
     while True:
-        time.sleep(300)
-        subprocess.run("free -m | sed -n 2p; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader; "
-                       f"ls -t {out}/logs/*.log {TMP}/ddl_prep.log 2>/dev/null | head -3 | xargs -r -n1 tail -n1",
-                       shell=True)
+        time.sleep(5)
+        now = memory_available()
+        lowest = min(lowest, now)
+        if now < 4096 and time.time() - warned > 30:
+            warned = time.time()
+            log(f"LOW MEMORY: {now} MiB available")
+            subprocess.run(top, shell=True)
+        if time.time() - last >= 300:
+            last = time.time()
+            log(f"memory available {now} MiB, lowest so far {lowest} MiB")
+            subprocess.run(f"{top}; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader; "
+                           f"ls -t {out}/logs/*.log {TMP}/ddl_prep.log 2>/dev/null | head -3 | xargs -r -n1 tail -n1",
+                           shell=True)
 
 
 def run_jobs(jobs: list, out: str, runs: list, args) -> None:

@@ -268,6 +268,7 @@ def ddl(folder: str, keep_every: int = 12) -> None:
         kept, seen = 0, 0
         with tarfile.open(fileobj=stream, mode="r|gz") as tar:
             for member in tar:
+                tar.members.clear()  # a streamed archive keeps every header otherwise; this one has very many
                 if not member.isfile():
                     continue
                 parent, name = os.path.split(os.path.normpath(member.name))
