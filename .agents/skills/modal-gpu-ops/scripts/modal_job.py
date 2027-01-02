@@ -8,8 +8,9 @@
 
 ``SID_GPU=none`` is a CPU container with no Hugging Face secret (for tests and CPU analysis of public data).
 
-Env (read on the launching machine): SID_GPU (T4), SID_HOURS (1, max 24), SID_CPU (4 physical
-cores), SID_MEM_GIB (16), SID_CREDIT (30, monthly free credit in USD).
+Env (read on the launching machine): SID_GPU (T4), SID_HOURS (1, max 24), SID_CPU (2 physical
+cores), SID_MEM_GIB (8), SID_CREDIT (30, monthly free credit in USD). Modal bills CPU and memory at
+the larger of the request and the actual use, so the request is a floor on the price, not a cap.
 Only needs `modal` locally; torch and the repo are installed in the Modal image.
 """
 
@@ -23,8 +24,8 @@ REPO = "https://github.com/khangtruong-ui/ai-detection-unet-gpu"
 GPU = os.environ.get("SID_GPU", "T4")
 CPU_ONLY = GPU.lower() == "none"
 HOURS = float(os.environ.get("SID_HOURS", "1"))
-CORES = float(os.environ.get("SID_CPU", "4"))
-MEM_GIB = int(os.environ.get("SID_MEM_GIB", "16"))
+CORES = float(os.environ.get("SID_CPU", "2"))
+MEM_GIB = int(os.environ.get("SID_MEM_GIB", "8"))
 RATE_KEYS = {
     "T4": "t4", "L4": "l4", "A10": "a10g", "L40S": "l40s",
     "A100": "a100_40gb", "A100-40GB": "a100_40gb", "A100-80GB": "a100_80gb",
